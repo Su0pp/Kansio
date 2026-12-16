@@ -28,6 +28,7 @@ QtObject {
     readonly property string noResults:   g(0xF0969)
     readonly property string locked:      g(0xF0341)
     readonly property string link:        g(0xF0339)
+    readonly property string eject:       g(0xF01EA)
     readonly property string cut:         g(0xF0190)
     readonly property string copy:        g(0xF018F)
     readonly property string paste:       g(0xF0192)
@@ -150,6 +151,7 @@ QtObject {
         case "music": return music
         case "pictures": return pictures
         case "videos": return videos
+        case "trash": return trash
         case "image": return fileImage
         case "audio": return fileMusic
         case "video": return fileVideo

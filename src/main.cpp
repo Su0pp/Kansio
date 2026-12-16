@@ -6,6 +6,8 @@
 #include <QUrl>
 
 #include "fshelper.h"
+#include "thumbnails.h"
+#include "apps.h"
 
 int main(int argc, char *argv[])
 {
@@ -23,7 +25,7 @@ int main(int argc, char *argv[])
     const QStringList args = app.arguments();
     if (args.size() > 1) {
         const QString p = FsHelper::normalizePath(args.at(1));
-        if (QFileInfo(p).isDir())
+        if (FsHelper::isTrashPath(p) || QFileInfo(p).isDir())
             start = p;
         else if (QFileInfo(p).exists())
             start = FsHelper::parentPath(p);
@@ -31,6 +33,10 @@ int main(int argc, char *argv[])
 
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+    engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider);
+    engine.addImageProvider(QStringLiteral("dragicon"), new DragIconProvider);
+    engine.addImageProvider(QStringLiteral("appicon"), new AppIconProvider);
+    AppIconProvider::setupIconTheme();
     engine.setInitialProperties({{QStringLiteral("startPath"), start}});
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);

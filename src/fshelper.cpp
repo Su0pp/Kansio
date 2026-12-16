@@ -12,6 +12,8 @@
 #include <QStorageInfo>
 #include <QUrl>
 
+#include <unistd.h>
+
 FsHelper::FsHelper(QObject *parent)
     : QObject(parent)
 {
@@ -61,6 +63,7 @@ QVariantList FsHelper::places() const
     add(QStringLiteral("Music"), pathOf("music"), QStringLiteral("music"));
     add(QStringLiteral("Pictures"), pathOf("pictures"), QStringLiteral("pictures"));
     add(QStringLiteral("Videos"), pathOf("videos"), QStringLiteral("videos"));
+    out.append(QVariantMap{{"name", "Trash"}, {"path", "trash:///"}, {"kind", "trash"}});
     return out;
 }
 
@@ -114,8 +117,43 @@ QVariantList FsHelper::drives() const
     return out;
 }
 
+QStringList FsHelper::trashDirs()
+{
+    QStringList out;
+    QString data = qEnvironmentVariable("XDG_DATA_HOME");
+    if (data.isEmpty())
+        data = QDir::homePath() + QStringLiteral("/.local/share");
+    const QString home = data + QStringLiteral("/Trash");
+    if (QFileInfo(home + QStringLiteral("/files")).isDir())
+        out << home;
+    const QString uid = QString::number(::getuid());
+    for (const QStorageInfo &v : QStorageInfo::mountedVolumes()) {
+        if (!v.isValid() || !v.isReady())
+            continue;
+        QString root = v.rootPath();
+        if (root.endsWith(QLatin1Char('/')))
+            root.chop(1);
+        for (const QString &cand : {root + QStringLiteral("/.Trash-") + uid,
+                                    root + QStringLiteral("/.Trash/") + uid}) {
+            if (QFileInfo(cand + QStringLiteral("/files")).isDir() && !out.contains(cand))
+                out << cand;
+        }
+    }
+    return out;
+}
+
+int FsHelper::trashCount() const
+{
+    int n = 0;
+    for (const QString &d : trashDirs())
+        n += QDir(d + QStringLiteral("/info")).entryList({QStringLiteral("*.trashinfo")}, QDir::Files | QDir::Hidden).size();
+    return n;
+}
+
 bool FsHelper::isDir(const QString &path) const
 {
+    if (isTrashPath(path))
+        return true;
     return QFileInfo(normalizePath(path)).isDir();
 }
 
@@ -131,6 +169,8 @@ QString FsHelper::prettyPath(const QString &path) const
 
 QString FsHelper::fileName(const QString &path) const
 {
+    if (isTrashPath(path))
+        return QStringLiteral("Trash");
     if (path == QLatin1String("/"))
         return QStringLiteral("/");
     return QFileInfo(path).fileName();
@@ -141,6 +181,23 @@ QVariantList FsHelper::crumbs(const QString &path) const
     QVariantList out;
     if (path.isEmpty())
         return out;
+    if (isTrashPath(path)) {
+        out.append(QVariantMap{{"name", "Trash"}, {"path", "trash:///"}, {"kind", "trash"}});
+        return out;
+    }
+    // Inside a folder that's in the trash: show it as Trash > folder > ...
+    for (const QString &td : trashDirs()) {
+        const QString files = td + QStringLiteral("/files/");
+        if (path.startsWith(files)) {
+            out.append(QVariantMap{{"name", "Trash"}, {"path", "trash:///"}, {"kind", "trash"}});
+            QString acc = td + QStringLiteral("/files");
+            for (const QString &part : path.mid(files.size()).split(QLatin1Char('/'), Qt::SkipEmptyParts)) {
+                acc += QLatin1Char('/') + part;
+                out.append(QVariantMap{{"name", part}, {"path", acc}, {"kind", "folder"}});
+            }
+            return out;
+        }
+    }
 
     // Pick the deepest "root" this path lives under: a mounted drive, home, or /.
     QString base = QStringLiteral("/");
@@ -231,6 +288,8 @@ QString FsHelper::normalizePath(const QString &raw)
     QString p = raw.trimmed();
     if (p.isEmpty())
         return {};
+    if (isTrashPath(p))
+        return QStringLiteral("trash:///");
     if (p.startsWith(QLatin1String("file:")))
         p = QUrl(p).toLocalFile();
     if (p == QLatin1String("~"))
@@ -244,6 +303,14 @@ QString FsHelper::normalizePath(const QString &raw)
 
 QString FsHelper::parentPath(const QString &path)
 {
+    if (isTrashPath(path))
+        return QStringLiteral("trash:///");
+    // The top of a trashed folder goes back to the Trash view.
+    for (const QString &td : trashDirs()) {
+        const QString files = td + QStringLiteral("/files");
+        if (path.startsWith(files + QLatin1Char('/')) && path.lastIndexOf(QLatin1Char('/')) == files.size())
+            return QStringLiteral("trash:///");
+    }
     if (path.isEmpty() || path == QLatin1String("/"))
         return QStringLiteral("/");
     const int slash = path.lastIndexOf(QLatin1Char('/'));
@@ -253,4 +320,25 @@ QString FsHelper::parentPath(const QString &path)
 void FsHelper::openPathStatic(const QString &path)
 {
     QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
+
+QString FsHelper::thumbUrl(const QString &path, qint64 mtime, int radiusPercent) const
+{
+    return QStringLiteral("image://thumb/%1/%2/").arg(radiusPercent).arg(mtime)
+           + QString::fromLatin1(QUrl::toPercentEncoding(path));
+}
+
+int FsHelper::keyboardModifiers() const
+{
+    return int(QGuiApplication::queryKeyboardModifiers());
+}
+
+QString FsHelper::dragIconUrl(const QStringList &paths, const QString &glyph, const QString &color) const
+{
+    if (paths.isEmpty())
+        return {};
+    return QStringLiteral("image://dragicon/%1/%2/%3/").arg(paths.size())
+               .arg(glyph.isEmpty() ? 0 : glyph.toUcs4().value(0), 0, 16)
+               .arg(QString(color).remove(QLatin1Char('#')))
+           + QString::fromLatin1(QUrl::toPercentEncoding(paths.first()));
 }

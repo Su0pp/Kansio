@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
 
 namespace {
@@ -59,8 +60,70 @@ int countChildren(const QString &dirPath)
     return n;
 }
 
+DirListing listTrash(int generation)
+{
+    DirListing out;
+    out.path = QStringLiteral("trash:///");
+    out.generation = generation;
+    for (const QString &td : FsHelper::trashDirs()) {
+        // Topdir trashes store paths relative to the drive root ("" for /).
+        QString top;
+        int cut = td.lastIndexOf(QLatin1String("/.Trash-"));
+        if (cut < 0)
+            cut = td.lastIndexOf(QLatin1String("/.Trash/"));
+        if (cut >= 0)
+            top = td.left(cut);
+        const QDir info(td + QStringLiteral("/info"));
+        const auto infos = info.entryInfoList({QStringLiteral("*.trashinfo")}, QDir::Files | QDir::Hidden);
+        for (const QFileInfo &ii : infos) {
+            const QString slot = ii.fileName().chopped(int(sizeof(".trashinfo")) - 1);
+            const QFileInfo fi(td + QStringLiteral("/files/") + slot);
+            if (!fi.exists() && !fi.isSymLink())
+                continue;
+            QFile f(ii.absoluteFilePath());
+            QString orig;
+            qint64 deleted = 0;
+            if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                while (!f.atEnd()) {
+                    const QByteArray line = f.readLine().trimmed();
+                    if (line.startsWith("Path="))
+                        orig = QUrl::fromPercentEncoding(line.mid(5));
+                    else if (line.startsWith("DeletionDate="))
+                        deleted = QDateTime::fromString(QString::fromLatin1(line.mid(13)), Qt::ISODate)
+                                      .toMSecsSinceEpoch();
+                }
+            }
+            if (!orig.startsWith(QLatin1Char('/')))
+                orig = top + QLatin1Char('/') + orig;
+            FileEntry e;
+            e.name = QFileInfo(orig).fileName();
+            if (e.name.isEmpty())
+                e.name = slot;
+            e.path = fi.absoluteFilePath();
+            e.origPath = orig;
+            e.deleted = deleted;
+            e.isLink = fi.isSymLink();
+            e.isDir = fi.isDir();
+            e.mtime = deleted ? deleted : fi.lastModified().toMSecsSinceEpoch();
+            if (e.isDir) {
+                e.childCount = countChildren(e.path);
+            } else {
+                e.size = fi.size();
+                e.suffix = (e.name.startsWith(QLatin1Char('.')) && e.name.indexOf(QLatin1Char('.'), 1) < 0)
+                    ? QString() : QFileInfo(e.name).suffix().toLower();
+                e.isExec = fi.isExecutable();
+            }
+            out.entries.push_back(std::move(e));
+        }
+    }
+    return out;
+}
+
 DirListing listDirectory(const QString &path, int generation, QHash<QString, QString> specials)
 {
+    if (FsHelper::isTrashPath(path))
+        return listTrash(generation);
+
     DirListing out;
     out.path = path;
     out.generation = generation;
@@ -157,6 +220,8 @@ QVariant FileModel::data(const QModelIndex &index, int role) const
     case IsExecRole: return e.isExec;
     case SelectedRole: return m_selected.contains(e.path);
     case IsCutRole: return m_cut.contains(e.path);
+    case OriginalPathRole: return e.origPath;
+    case DeletedRole: return e.deleted;
     }
     return {};
 }
@@ -168,7 +233,7 @@ QHash<int, QByteArray> FileModel::roleNames() const
         {SpecialRole, "special"}, {SizeRole, "size"}, {ModifiedRole, "modified"},
         {ChildCountRole, "childCount"}, {IsDirRole, "isDir"}, {IsLinkRole, "isLink"},
         {IsHiddenRole, "isHidden"}, {IsExecRole, "isExec"}, {SelectedRole, "selected"},
-        {IsCutRole, "isCut"},
+        {IsCutRole, "isCut"}, {OriginalPathRole, "originalPath"}, {DeletedRole, "deletedAt"},
     };
 }
 
@@ -176,7 +241,7 @@ QHash<int, QByteArray> FileModel::roleNames() const
 
 bool FileModel::canGoUp() const
 {
-    return !m_path.isEmpty() && m_path != QLatin1String("/");
+    return !m_path.isEmpty() && m_path != QLatin1String("/") && !isTrash();
 }
 
 void FileModel::navigate(const QString &rawPath)
@@ -334,8 +399,12 @@ void FileModel::watch(const QString &path)
     const QStringList dirs = m_fsWatcher.directories();
     if (!dirs.isEmpty())
         m_fsWatcher.removePaths(dirs);
-    if (!path.isEmpty())
+    if (FsHelper::isTrashPath(path)) {
+        for (const QString &td : FsHelper::trashDirs())
+            m_fsWatcher.addPaths({td + QStringLiteral("/files"), td + QStringLiteral("/info")});
+    } else if (!path.isEmpty()) {
         m_fsWatcher.addPath(path);
+    }
 }
 
 bool FileModel::lessThan(const FileEntry &a, const FileEntry &b) const
@@ -647,6 +716,7 @@ QVariantMap FileModel::get(int i) const
         {"size", e.size}, {"modified", e.mtime}, {"childCount", e.childCount},
         {"isDir", e.isDir}, {"isLink", e.isLink}, {"isHidden", e.isHidden},
         {"isExec", e.isExec}, {"selected", m_selected.contains(e.path)},
+        {"originalPath", e.origPath}, {"deletedAt", e.deleted},
     };
 }
 

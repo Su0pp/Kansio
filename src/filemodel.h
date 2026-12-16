@@ -14,6 +14,8 @@ struct FileEntry {
     QString path;
     QString suffix;      // lower-case, without dot
     QString special;     // "home", "downloads", ... for XDG folders
+    QString origPath;    // trash only: where it was deleted from
+    qint64 deleted = 0;  // trash only: deletion time (ms)
     qint64 size = 0;
     qint64 mtime = 0;    // ms since epoch
     int childCount = -1; // folders only; -1 = unknown/unreadable
@@ -55,12 +57,13 @@ class FileModel : public QAbstractListModel
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY historyChanged)
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY historyChanged)
     Q_PROPERTY(bool canGoUp READ canGoUp NOTIFY pathChanged)
+    Q_PROPERTY(bool isTrash READ isTrash NOTIFY pathChanged)
 
 public:
     enum Roles {
         NameRole = Qt::UserRole + 1,
         PathRole, SuffixRole, SpecialRole, SizeRole, ModifiedRole,
-        ChildCountRole, IsDirRole, IsLinkRole, IsHiddenRole, IsExecRole, SelectedRole, IsCutRole
+        ChildCountRole, IsDirRole, IsLinkRole, IsHiddenRole, IsExecRole, SelectedRole, IsCutRole, OriginalPathRole, DeletedRole
     };
     Q_ENUM(Roles)
 
@@ -92,6 +95,7 @@ public:
     bool canGoBack() const { return !m_back.isEmpty(); }
     bool canGoForward() const { return !m_forward.isEmpty(); }
     bool canGoUp() const;
+    bool isTrash() const { return m_path.startsWith(QLatin1String("trash:")); }
 
     void setShowHidden(bool v);
     void setFilter(const QString &f);

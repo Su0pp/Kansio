@@ -9,6 +9,98 @@ GridView {
     property bool keyboardNav: false
     signal keyFallback(var event)
     signal backgroundClicked
+    signal zoomRequested(int steps)
+    signal dropRequested(var urls, string dest)
+
+    // ---- drag and drop
+    property bool dragging: false   // a drag that started in this view is in progress
+    property string dragSourceDir: ""
+    // One drag proxy for the whole view: delegates come and go during a drag
+    // (spring-loaded folders), the view doesn't.
+    Item {
+        id: dragProxy
+        parent: view
+        width: 1; height: 1
+        Drag.dragType: Drag.Automatic
+        Drag.keys: ["text/uri-list"]
+        Drag.supportedActions: Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
+        Drag.proposedAction: Qt.MoveAction
+        Drag.hotSpot.x: 62
+        Drag.hotSpot.y: 62
+        Drag.onDragStarted: { view.dragging = true; view.dragSourceDir = view.fm.path }
+        Drag.onDragFinished: {
+            view.dragging = false
+            dragProxy.x = 0
+            dragProxy.y = 0
+        }
+    }
+    readonly property Item dragProxyItem: dragProxy
+    // Runs outside any delegate's signal handler, because the system drag
+    // spins a nested event loop until the drop.
+    function startDrag() {
+        if (!dragProxy.Drag.active) dragProxy.Drag.active = true
+    }
+
+    function prepareDrag(proxy, kind) {
+        const paths = fm.selectedPaths()
+        proxy.Drag.mimeData = {
+            "text/uri-list": FileOps.uriList(paths),
+            "text/plain": paths.join("\n")
+        }
+        proxy.Drag.imageSource = Fs.dragIconUrl(paths, Icons.glyph(kind), "" + Icons.color(kind))
+    }
+
+    // Dropping on empty space (or on a file) drops into the current folder.
+    DropArea {
+        id: bgDrop
+        parent: view
+        x: 0; y: 0
+        width: view.width
+        height: view.height
+        z: -1
+        keys: ["text/uri-list"]
+        onEntered: (drag) => drag.accept(Qt.CopyAction)
+        onPositionChanged: (drag) => {
+            autoScroll.dir = drag.y < 56 ? -1 : drag.y > height - 56 ? 1 : 0
+        }
+        onExited: autoScroll.dir = 0
+        onDropped: (drop) => {
+            autoScroll.dir = 0
+            view.dropRequested(drop.urls, view.fm.path)
+            drop.accept(Qt.CopyAction)
+        }
+    }
+    // Scroll while dragging near the top or bottom edge.
+    Timer {
+        id: autoScroll
+        property int dir: 0
+        interval: 16
+        repeat: true
+        running: dir !== 0
+        onTriggered: {
+            const minY = view.originY - view.topMargin
+            const maxY = Math.max(minY, view.originY + view.contentHeight + view.bottomMargin - view.height)
+            view.contentY = Math.max(minY, Math.min(maxY, view.contentY + dir * 14))
+        }
+    }
+    // Drop highlight around the whole view
+    Rectangle {
+        parent: view
+        z: 50
+        x: 4; y: 2
+        width: view.width - 8
+        height: view.height - 6
+        radius: Theme.radiusXl
+        color: Theme.alpha(Theme.primary, 0.05)
+        border.width: 2
+        border.color: Theme.primary
+        visible: opacity > 0
+        // Highlight unless the drag would land back where it started.
+        opacity: bgDrop.containsDrag && (!view.dragging || view.fm.path !== view.dragSourceDir) ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.durEffects } }
+    }
+    property int iconSize: 64
+    property bool thumbnails: true
     // Window coordinates; index -1 = empty space.
     signal contextMenuRequested(int index, real x, real y)
     signal renameError(string message)
@@ -61,7 +153,7 @@ GridView {
     }
     property real savedY: 0
 
-    readonly property int columns: Math.max(1, Math.floor((width - leftMargin - rightMargin) / 116))
+    readonly property int columns: Math.max(1, Math.floor((width - leftMargin - rightMargin) / (iconSize + 52)))
 
     clip: true
     focus: true
@@ -70,7 +162,7 @@ GridView {
     topMargin: 6
     bottomMargin: 56 // room for the floating status pill
     cellWidth: Math.floor((width - leftMargin - rightMargin) / columns)
-    cellHeight: 136
+    cellHeight: iconSize + 76
     model: fm
     currentIndex: -1
     boundsBehavior: Flickable.StopAtBounds
@@ -79,7 +171,7 @@ GridView {
     reuseItems: true
     cacheBuffer: 400
     ScrollBar.vertical: ScrollBarM3 {}
-    WheelScroller { flick: view }
+    WheelScroller { flick: view; onZoom: (s) => view.zoomRequested(s) }
 
     // Like positionViewAtIndex(Contain), but also keeps the item clear of the
     // floating status pill at the bottom.
@@ -167,7 +259,45 @@ GridView {
         required property bool isExec
         required property bool selected
         required property bool isCut
+        required property double modified
         readonly property bool renaming: view.renamingPath === filePath && filePath.length > 0
+
+        // ---- drag source + drop target
+        property bool pressHandled: false
+        function applySelection(m) {
+            const ctrl = m.modifiers & Qt.ControlModifier
+            const shift = m.modifiers & Qt.ShiftModifier
+            view.fm.select(index, shift ? (ctrl ? FileModel.RangeAdd : FileModel.Range)
+                                  : ctrl ? FileModel.Toggle : FileModel.Replace)
+        }
+        readonly property bool beingDragged: view.dragging && selected
+        readonly property bool dropTarget: folderDrop.containsDrag
+
+        DropArea {
+            id: folderDrop
+            anchors.fill: parent
+            z: 4
+            // Folders accept drops, except the ones being dragged.
+            enabled: cell.isDir && !cell.beingDragged
+            keys: ["text/uri-list"]
+            onEntered: (drag) => { drag.accept(Qt.CopyAction); springLoad.restart() }
+            onExited: springLoad.stop()
+            onDropped: (drop) => {
+                springLoad.stop()
+                view.dropRequested(drop.urls, cell.filePath)
+                drop.accept(Qt.CopyAction)
+            }
+            // Hold a drag over a folder to open it ("spring-loaded" folders).
+            Timer {
+                id: springLoad
+                interval: 900
+                onTriggered: {
+                    if (!folderDrop.containsDrag) return
+                    const target = cell.filePath
+                    Qt.callLater(() => view.fm.navigate(target)) // this delegate goes away
+                }
+            }
+        }
 
         readonly property string kind: Icons.kindOf(isDir, special, suffix, isExec, name)
         readonly property bool isCurrent: view.keyboardNav && view.activeFocus && view.currentIndex === index
@@ -197,19 +327,24 @@ GridView {
 
         width: view.cellWidth
         height: view.cellHeight
+        // Items being dragged fade back; their shape stays where they were.
+        property real dragFade: beingDragged ? 0.4 : 1
+        Behavior on dragFade { NumberAnimation { duration: Theme.durEffects } }
 
         Rectangle {
             id: card
             anchors.fill: parent
             anchors.margins: 3
-            radius: cell.selected ? Theme.radiusXl
+            radius: cell.dropTarget ? Theme.radiusXlx
+                  : cell.selected ? Theme.radiusXl
                   : mouse.pressed ? Theme.radiusMd
                   : Theme.radiusLgx
-            color: cell.selected ? Theme.primaryContainer
+            color: cell.dropTarget ? Theme.alpha(Theme.primary, 0.28)
+                 : cell.selected ? Theme.primaryContainer
                  : mouse.pressed ? Theme.alpha(Theme.textColor, Theme.pressOpacity)
                  : mouse.containsMouse ? Theme.alpha(Theme.textColor, Theme.hoverOpacity)
                  : "transparent"
-            border.width: cell.isCurrent ? 2 : 0
+            border.width: cell.dropTarget || cell.isCurrent ? 2 : 0
             border.color: Theme.primary
             Behavior on color { ColorAnimation { duration: Theme.durEffects } }
             Behavior on radius {
@@ -225,12 +360,15 @@ GridView {
             id: glyph
             anchors.horizontalCenter: parent.horizontalCenter
             y: 14
-            size: 60
+            size: view.iconSize
             kind: cell.kind
+            filePath: cell.filePath
+            modified: cell.modified
+            thumbnail: view.thumbnails
             isLink: cell.isLink
             selected: cell.selected
-            opacity: cell.isCut ? 0.4 : cell.isHidden ? 0.55 : 1
-            scale: mouse.pressed ? 0.9 : mouse.containsMouse ? 1.06 : 1
+            opacity: (cell.isCut ? 0.4 : cell.isHidden ? 0.55 : 1) * cell.dragFade
+            scale: cell.dropTarget ? 1.14 : mouse.pressed ? 0.9 : mouse.containsMouse ? 1.06 : 1
             Behavior on scale {
                 NumberAnimation {
                     duration: Theme.durFastSpatial
@@ -257,7 +395,7 @@ GridView {
             font.weight: cell.selected ? Font.Medium : Font.Normal
             lineHeight: 1.05
             color: cell.selected ? Theme.primaryContainerText : Theme.textColor
-            opacity: cell.renaming ? 0 : cell.isCut ? 0.45 : cell.isHidden ? 0.6 : 1
+            opacity: (cell.renaming ? 0 : cell.isCut ? 0.45 : cell.isHidden ? 0.6 : 1) * cell.dragFade
         }
 
         Loader {
@@ -285,7 +423,20 @@ GridView {
             hoverEnabled: true
             preventStealing: true
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            onPressed: view.forceActiveFocus()
+            drag.target: cell.renaming ? null : view.dragProxyItem
+            // Start the system drag once the pointer moves past the drag threshold.
+            drag.onActiveChanged: if (drag.active) Qt.callLater(view.startDrag)
+            onPressed: (m) => {
+                view.forceActiveFocus()
+                if (m.button !== Qt.LeftButton) return
+                view.keyboardNav = false
+                view.currentIndex = cell.index
+                // Select on press so a drag carries this item; already-selected items wait
+                // for the click, so dragging a multi-selection (or Ctrl+drag) keeps it intact.
+                cell.pressHandled = !cell.selected
+                if (!cell.selected) cell.applySelection(m)
+                view.prepareDrag(view.dragProxyItem, cell.kind)
+            }
             onClicked: (m) => {
                 view.keyboardNav = false
                 view.currentIndex = cell.index
@@ -295,10 +446,7 @@ GridView {
                     view.contextMenuRequested(cell.index, p.x, p.y)
                     return
                 }
-                const ctrl = m.modifiers & Qt.ControlModifier
-                const shift = m.modifiers & Qt.ShiftModifier
-                view.fm.select(cell.index, shift ? (ctrl ? FileModel.RangeAdd : FileModel.Range)
-                                         : ctrl ? FileModel.Toggle : FileModel.Replace)
+                if (!cell.pressHandled) cell.applySelection(m)
             }
             onDoubleClicked: (m) => {
                 if (m.button === Qt.LeftButton && !(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))

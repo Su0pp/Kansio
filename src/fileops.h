@@ -42,6 +42,7 @@ public:
     QList<PathPair> pairs;           // MovePairs
     QList<TrashedItem> restoreItems; // Restore
     bool recordUndo = true;
+    bool announce = false; // show a "done" message (explicit restores)
 
     // Results (read after finished())
     QStringList created;     // top-level paths that now exist because of this job
@@ -159,6 +160,9 @@ public:
     Q_INVOKABLE int move(const QStringList &paths, const QString &destDir);
     Q_INVOKABLE int trash(const QStringList &paths);
     Q_INVOKABLE int deletePermanently(const QStringList &paths);
+    // Paths are items inside a trash "files" directory.
+    Q_INVOKABLE int restore(const QStringList &trashPaths);
+    Q_INVOKABLE int emptyTrash();
 
     // Synchronous. Returns an error message, or "" on success.
     Q_INVOKABLE QString rename(const QString &path, const QString &newName);
@@ -168,6 +172,14 @@ public:
     Q_INVOKABLE QString validateName(const QString &dir, const QString &name,
                                      const QString &currentName) const;
 
+    // Drag and drop. `urls` are file:// URLs as strings. Modifiers: Ctrl copy, Shift move,
+    // Ctrl+Shift link; none = move within a drive, copy across drives.
+    // Returns the action taken: 0 none, 1 copy, 2 move, 3 link, 4 trash.
+    Q_INVOKABLE int drop(const QStringList &urls, const QString &destDir, int modifiers);
+    // What drop() would do, for the drag highlight. Same return values.
+    Q_INVOKABLE int dropAction(const QStringList &urls, const QString &destDir, int modifiers) const;
+    // "file:///a\r\nfile:///b\r\n" for text/uri-list
+    Q_INVOKABLE QString uriList(const QStringList &paths) const;
     Q_INVOKABLE void undo();
     Q_INVOKABLE void cancel(int jobId);
     Q_INVOKABLE void resolveConflict(int jobId, int action, bool applyAll);
@@ -183,7 +195,7 @@ signals:
 
 private:
     struct UndoEntry {
-        enum Type { Rename, NewFolder, Copy, Move, Trash } type;
+        enum Type { Rename, NewFolder, Copy, Move, Trash, Links } type;
         QString label;
         QStringList paths;
         QList<PathPair> pairs;

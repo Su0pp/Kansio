@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Kansio
 
 // File-type icon: a tinted M3 shape with a Material glyph. Folders get the
@@ -10,6 +11,14 @@ Item {
     property bool isLink: false
     property bool selected: false
     property int size: 56
+    // Thumbnails: set filePath + modified and turn `thumbnail` on.
+    property string filePath: ""
+    property double modified: 0
+    property bool thumbnail: false
+
+    readonly property bool wantsThumb: thumbnail && filePath.length > 0
+        && ["image", "video", "audio", "pdf", "book", "font"].indexOf(kind) >= 0
+    readonly property bool hasThumb: thumb.status === Image.Ready && thumb.implicitWidth > 1
 
     readonly property bool folderLike: ["folder", "home", "desktop", "documents", "downloads",
                                         "music", "pictures", "videos"].indexOf(kind) >= 0
@@ -18,8 +27,32 @@ Item {
     implicitWidth: size
     implicitHeight: size
 
+    Image {
+        id: thumb
+        anchors.centerIn: parent
+        width: root.size
+        height: root.size
+        fillMode: Image.PreserveAspectFit
+        asynchronous: true
+        // Rounded corners are baked into the image by the provider.
+        sourceSize: Qt.size(Math.round(root.size * Screen.devicePixelRatio),
+                            Math.round(root.size * Screen.devicePixelRatio))
+        source: root.wantsThumb ? Fs.thumbUrl(root.filePath, root.modified, root.size >= 90 ? 9 : 14) : ""
+        opacity: root.hasThumb ? 1 : 0
+        scale: root.hasThumb ? 1 : 0.92
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on scale {
+            NumberAnimation {
+                duration: Theme.durSpatial
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.curveSpatial
+            }
+        }
+    }
+
     Rectangle {
         id: tile
+        visible: !root.hasThumb
         anchors.fill: parent
         radius: root.folderLike ? root.size * 0.38 : root.size * 0.26
         color: root.selected ? Theme.alpha(root.accent, 0.26) : Theme.alpha(root.accent, 0.13)
@@ -34,6 +67,7 @@ Item {
     }
 
     Text {
+        visible: !root.hasThumb
         anchors.centerIn: parent
         text: Icons.glyph(root.kind)
         font.family: Theme.iconFont

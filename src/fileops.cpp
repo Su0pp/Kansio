@@ -1,4 +1,5 @@
 #include "fileops.h"
+#include "fshelper.h"
 
 #include <QClipboard>
 #include <QDateTime>
@@ -140,6 +141,18 @@ QString folderName(const QString &dir)
     if (dir == QLatin1String("/"))
         return QStringLiteral("/");
     return QFileInfo(dir).fileName();
+}
+
+// ".../Trash/files/name" -> ".../Trash/info/name.trashinfo", or "" if not in a trash.
+QString trashInfoFor(const QString &path)
+{
+    const QFileInfo fi(path);
+    const QString filesDir = fi.absolutePath();
+    if (!filesDir.endsWith(QLatin1String("/files")))
+        return {};
+    const QString info = filesDir.chopped(5) + QStringLiteral("info/") + fi.fileName()
+                         + QStringLiteral(".trashinfo");
+    return QFileInfo::exists(info) ? info : QString();
 }
 
 } // namespace
@@ -585,8 +598,13 @@ void FileJob::runDelete()
     for (const QString &s : sources) {
         if (m_cancel)
             break;
-        if (removeRecursive(s))
+        const QString info = trashInfoFor(s);
+        if (removeRecursive(s)) {
             ++doneCount;
+            // Deleted from the trash: drop its .trashinfo too.
+            if (!info.isEmpty())
+                ::unlink(enc(info).constData());
+        }
     }
 }
 
@@ -986,6 +1004,12 @@ void FileOps::onFinished(int id)
         break;
     case FileJob::Restore:
         kind = QStringLiteral("restore");
+        if (job->announce && n > 0 && job->errors.isEmpty())
+            emit message(n == 1 ? QStringLiteral("Restored “%1” to %2")
+                                      .arg(QFileInfo(job->created.first()).fileName(),
+                                           folderName(QFileInfo(job->created.first()).absolutePath()))
+                                : QStringLiteral("Restored %1").arg(itemsText(n)),
+                         false, false);
         break;
     }
 
@@ -1044,6 +1068,63 @@ int FileOps::deletePermanently(const QStringList &paths)
     auto *job = new FileJob(m_nextId++, FileJob::Delete, this);
     job->sources = paths;
     return start(job, QStringLiteral("Deleting %1").arg(describe(paths)));
+}
+
+int FileOps::restore(const QStringList &trashPaths)
+{
+    QList<TrashedItem> items;
+    for (const QString &p : trashPaths) {
+        const QString info = trashInfoFor(p);
+        if (info.isEmpty())
+            continue;
+        QFile f(info);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+            continue;
+        QString orig;
+        while (!f.atEnd()) {
+            const QByteArray line = f.readLine().trimmed();
+            if (line.startsWith("Path="))
+                orig = QUrl::fromPercentEncoding(line.mid(5));
+        }
+        if (orig.isEmpty())
+            continue;
+        if (!orig.startsWith(QLatin1Char('/'))) {
+            // Relative to the drive root holding this .Trash-$uid / .Trash/$uid.
+            const QString td = QFileInfo(QFileInfo(p).absolutePath()).absolutePath();
+            int cut = td.lastIndexOf(QLatin1String("/.Trash-"));
+            if (cut < 0)
+                cut = td.lastIndexOf(QLatin1String("/.Trash/"));
+            orig = (cut >= 0 ? td.left(cut) : QString()) + QLatin1Char('/') + orig;
+        }
+        items << TrashedItem{orig, p, info};
+    }
+    if (items.isEmpty())
+        return -1;
+    auto *job = new FileJob(m_nextId++, FileJob::Restore, this);
+    job->restoreItems = items;
+    job->recordUndo = false;
+    job->announce = true;
+    return start(job, QStringLiteral("Restoring %1").arg(itemsText(items.size())));
+}
+
+int FileOps::emptyTrash()
+{
+    QStringList all;
+    for (const QString &td : FsHelper::trashDirs()) {
+        const QDir files(td + QStringLiteral("/files"));
+        for (const QString &n : files.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System))
+            all << files.absoluteFilePath(n);
+        // Orphaned .trashinfo files (their file is already gone).
+        const QDir info(td + QStringLiteral("/info"));
+        for (const QString &n : info.entryList({QStringLiteral("*.trashinfo")}, QDir::Files | QDir::Hidden))
+            if (!lexists(files.absoluteFilePath(n.chopped(10))))
+                QFile::remove(info.absoluteFilePath(n));
+    }
+    if (all.isEmpty())
+        return -1;
+    auto *job = new FileJob(m_nextId++, FileJob::Delete, this);
+    job->sources = all;
+    return start(job, QStringLiteral("Emptying the Trash"));
 }
 
 void FileOps::cancel(int jobId)
@@ -1130,6 +1211,14 @@ void FileOps::undo()
         emit jobDone(-1, QStringLiteral("undo"), QFileInfo(p.first).absolutePath(), {p.first});
         return;
     }
+    case UndoEntry::Links: {
+        for (const QString &p : e.paths) {
+            struct stat st;
+            if (::lstat(enc(p).constData(), &st) == 0 && S_ISLNK(st.st_mode))
+                ::unlink(enc(p).constData());
+        }
+        return;
+    }
     case UndoEntry::NewFolder: {
         const QString p = e.paths.first();
         if (::rmdir(enc(p).constData()) != 0)
@@ -1162,6 +1251,102 @@ void FileOps::undo()
         return;
     }
     }
+}
+
+namespace {
+QStringList localPaths(const QStringList &urls)
+{
+    QStringList out;
+    for (const QString &u : urls) {
+        const QUrl url(u);
+        if (url.isLocalFile())
+            out << QDir::cleanPath(url.toLocalFile());
+        else if (u.startsWith(QLatin1Char('/')))
+            out << QDir::cleanPath(u);
+    }
+    return out;
+}
+} // namespace
+
+QString FileOps::uriList(const QStringList &paths) const
+{
+    QString out;
+    for (const QString &p : paths)
+        out += QString::fromUtf8(QUrl::fromLocalFile(p).toEncoded()) + QStringLiteral("\r\n");
+    return out;
+}
+
+int FileOps::dropAction(const QStringList &urls, const QString &destDir, int modifiers) const
+{
+    const QStringList paths = localPaths(urls);
+    if (paths.isEmpty())
+        return 0;
+    if (FsHelper::isTrashPath(destDir)) {
+        // From the trash into the trash: nothing to do.
+        for (const QString &p : paths)
+            if (!p.contains(QLatin1String("/Trash/files/")) && !p.contains(QLatin1String("/.Trash")))
+                return 4;
+        return 0;
+    }
+    if (!isRealDir(destDir))
+        return 0;
+    const bool ctrl = modifiers & Qt::ControlModifier;
+    const bool shift = modifiers & Qt::ShiftModifier;
+    if (ctrl && shift)
+        return 3;
+    bool allHere = true;
+    for (const QString &p : paths) {
+        if (QFileInfo(p).absolutePath() != destDir)
+            allHere = false;
+        // Dropping a folder into itself or below it is never allowed.
+        if (isRealDir(p) && isInside(destDir, p))
+            return 0;
+    }
+    if (ctrl)
+        return 1;
+    if (allHere)
+        return 0; // dropped back where it came from
+    if (shift)
+        return 2;
+    struct stat a, b;
+    if (::stat(enc(paths.first()).constData(), &a) == 0 && ::stat(enc(destDir).constData(), &b) == 0
+        && a.st_dev == b.st_dev)
+        return 2;
+    return 1;
+}
+
+int FileOps::drop(const QStringList &urls, const QString &destDir, int modifiers)
+{
+    const QStringList paths = localPaths(urls);
+    if (paths.isEmpty()) {
+        emit message(QStringLiteral("Only files and folders can be dropped here"), false, true);
+        return 0;
+    }
+    const int action = dropAction(urls, destDir, modifiers);
+    switch (action) {
+    case 1: copy(paths, destDir); break;
+    case 2: move(paths, destDir); break;
+    case 4: trash(paths); break;
+    case 3: {
+        QStringList made;
+        for (const QString &p : paths) {
+            QString target = joinPath(destDir, QFileInfo(p).fileName());
+            if (lexists(target))
+                target = uniquePath(destDir, QFileInfo(p).fileName(), isRealDir(p), false);
+            if (::symlink(enc(p).constData(), enc(target).constData()) == 0)
+                made << target;
+            else
+                emit message(QStringLiteral("Couldn't create a link: ") + errnoText(errno), false, true);
+        }
+        if (!made.isEmpty()) {
+            pushUndo({UndoEntry::Links, QStringLiteral("Undo link"), made, {}, {}});
+            emit jobDone(-1, QStringLiteral("link"), destDir, made);
+        }
+        break;
+    }
+    default: break;
+    }
+    return action;
 }
 
 bool FileOps::openTerminal(const QString &dir)

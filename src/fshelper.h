@@ -33,11 +33,20 @@ public:
     // Breadcrumbs for the path bar: [{ name, path, kind }]
     Q_INVOKABLE QVariantList crumbs(const QString &path) const;
 
+    Q_INVOKABLE int trashCount() const;
+    Q_INVOKABLE int keyboardModifiers() const;
+    // image://dragicon URL: stacked card with the first item's thumbnail or glyph + a count.
+    Q_INVOKABLE QString dragIconUrl(const QStringList &paths, const QString &glyph,
+                                    const QString &color) const;
     Q_INVOKABLE QString formatSize(qint64 bytes) const;
     Q_INVOKABLE QString formatDate(qint64 msecs) const;
     Q_INVOKABLE QString formatDateLong(qint64 msecs) const;
 
     Q_INVOKABLE void openPath(const QString &path) const { openPathStatic(path); }
+    // image://thumb URL for an Image; radius is a percentage of the short side.
+    Q_INVOKABLE QString thumbUrl(const QString &path, qint64 mtime, int radiusPercent) const;
+    Q_PROPERTY(bool debugWheel READ debugWheel CONSTANT)
+    bool debugWheel() const { return qEnvironmentVariableIsSet("KANSIO_DEBUG_WHEEL"); }
     Q_INVOKABLE void copyText(const QString &text) const;
 
     Q_INVOKABLE QVariant setting(const QString &key, const QVariant &fallback) const;
@@ -48,6 +57,9 @@ public:
     static void openPathStatic(const QString &path);
     // Absolute path -> kind ("home", "desktop", "documents", ...)
     static QHash<QString, QString> specialFolders();
+    // Every trash directory that exists: home trash plus $topdir/.Trash-$uid, $topdir/.Trash/$uid.
+    static QStringList trashDirs();
+    static bool isTrashPath(const QString &p) { return p.startsWith(QLatin1String("trash:")); }
 
 private:
     mutable QSettings m_settings;

@@ -9,6 +9,97 @@ ListView {
     property bool keyboardNav: false
     signal keyFallback(var event)
     signal backgroundClicked
+    signal zoomRequested(int steps)
+    signal dropRequested(var urls, string dest)
+
+    // ---- drag and drop
+    property bool dragging: false   // a drag that started in this view is in progress
+    property string dragSourceDir: ""
+    // One drag proxy for the whole view: delegates come and go during a drag
+    // (spring-loaded folders), the view doesn't.
+    Item {
+        id: dragProxy
+        parent: view
+        width: 1; height: 1
+        Drag.dragType: Drag.Automatic
+        Drag.keys: ["text/uri-list"]
+        Drag.supportedActions: Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
+        Drag.proposedAction: Qt.MoveAction
+        Drag.hotSpot.x: 62
+        Drag.hotSpot.y: 62
+        Drag.onDragStarted: { view.dragging = true; view.dragSourceDir = view.fm.path }
+        Drag.onDragFinished: {
+            view.dragging = false
+            dragProxy.x = 0
+            dragProxy.y = 0
+        }
+    }
+    readonly property Item dragProxyItem: dragProxy
+    // Runs outside any delegate's signal handler, because the system drag
+    // spins a nested event loop until the drop.
+    function startDrag() {
+        if (!dragProxy.Drag.active) dragProxy.Drag.active = true
+    }
+
+    function prepareDrag(proxy, kind) {
+        const paths = fm.selectedPaths()
+        proxy.Drag.mimeData = {
+            "text/uri-list": FileOps.uriList(paths),
+            "text/plain": paths.join("\n")
+        }
+        proxy.Drag.imageSource = Fs.dragIconUrl(paths, Icons.glyph(kind), "" + Icons.color(kind))
+    }
+
+    // Dropping on empty space (or on a file) drops into the current folder.
+    DropArea {
+        id: bgDrop
+        parent: view
+        x: 0; y: 0
+        width: view.width
+        height: view.height
+        z: -1
+        keys: ["text/uri-list"]
+        onEntered: (drag) => drag.accept(Qt.CopyAction)
+        onPositionChanged: (drag) => {
+            autoScroll.dir = drag.y < 56 ? -1 : drag.y > height - 56 ? 1 : 0
+        }
+        onExited: autoScroll.dir = 0
+        onDropped: (drop) => {
+            autoScroll.dir = 0
+            view.dropRequested(drop.urls, view.fm.path)
+            drop.accept(Qt.CopyAction)
+        }
+    }
+    // Scroll while dragging near the top or bottom edge.
+    Timer {
+        id: autoScroll
+        property int dir: 0
+        interval: 16
+        repeat: true
+        running: dir !== 0
+        onTriggered: {
+            const minY = view.originY - view.topMargin
+            const maxY = Math.max(minY, view.originY + view.contentHeight + view.bottomMargin - view.height)
+            view.contentY = Math.max(minY, Math.min(maxY, view.contentY + dir * 14))
+        }
+    }
+    // Drop highlight around the whole view
+    Rectangle {
+        parent: view
+        z: 50
+        x: 4; y: 2
+        width: view.width - 8
+        height: view.height - 6
+        radius: Theme.radiusXl
+        color: Theme.alpha(Theme.primary, 0.05)
+        border.width: 2
+        border.color: Theme.primary
+        visible: opacity > 0
+        // Highlight unless the drag would land back where it started.
+        opacity: bgDrop.containsDrag && (!view.dragging || view.fm.path !== view.dragSourceDir) ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.durEffects } }
+    }
+    property bool thumbnails: true
     // Window coordinates; index -1 = empty space.
     signal contextMenuRequested(int index, real x, real y)
     signal renameError(string message)
@@ -63,7 +154,7 @@ ListView {
 
     readonly property int colSize: 96
     readonly property int colDate: width > 620 ? 160 : 0
-    readonly property int colType: width > 820 ? 130 : 0
+    readonly property int colType: width > 820 ? (fm.isTrash ? 220 : 130) : 0
     readonly property int rowHeight: 44
 
     clip: true
@@ -80,7 +171,7 @@ ListView {
     cacheBuffer: 600
     topMargin: 38 // room for the fixed column header
     ScrollBar.vertical: ScrollBarM3 {}
-    WheelScroller { flick: view }
+    WheelScroller { flick: view; onZoom: (s) => view.zoomRequested(s) }
 
     // Like positionViewAtIndex(Contain), but also keeps the item clear of the
     // floating status pill at the bottom.
@@ -196,8 +287,8 @@ ListView {
             anchors.fill: parent
             HeaderCell { label: "Name"; key: 0; width: parent.width - view.colSize - view.colDate - view.colType }
             HeaderCell { label: "Size"; key: 1; width: view.colSize; align: Text.AlignRight }
-            HeaderCell { label: "Modified"; key: 2; width: view.colDate; visible: width > 0 }
-            HeaderCell { label: "Type"; key: 3; width: view.colType; visible: width > 0 }
+            HeaderCell { label: view.fm.isTrash ? "Deleted" : "Modified"; key: 2; width: view.colDate; visible: width > 0 }
+            HeaderCell { label: view.fm.isTrash ? "Original location" : "Type"; key: 3; width: view.colType; visible: width > 0 }
         }
         Rectangle {
             anchors.bottom: parent.bottom
@@ -241,9 +332,47 @@ ListView {
         required property bool selected
         required property bool isCut
         readonly property bool renaming: view.renamingPath === filePath && filePath.length > 0
+
+        // ---- drag source + drop target
+        property bool pressHandled: false
+        function applySelection(m) {
+            const ctrl = m.modifiers & Qt.ControlModifier
+            const shift = m.modifiers & Qt.ShiftModifier
+            view.fm.select(index, shift ? (ctrl ? FileModel.RangeAdd : FileModel.Range)
+                                  : ctrl ? FileModel.Toggle : FileModel.Replace)
+        }
+        readonly property bool beingDragged: view.dragging && selected
+        readonly property bool dropTarget: folderDrop.containsDrag
+
+        DropArea {
+            id: folderDrop
+            anchors.fill: parent
+            z: 4
+            // Folders accept drops, except the ones being dragged.
+            enabled: row.isDir && !row.beingDragged
+            keys: ["text/uri-list"]
+            onEntered: (drag) => { drag.accept(Qt.CopyAction); springLoad.restart() }
+            onExited: springLoad.stop()
+            onDropped: (drop) => {
+                springLoad.stop()
+                view.dropRequested(drop.urls, row.filePath)
+                drop.accept(Qt.CopyAction)
+            }
+            // Hold a drag over a folder to open it ("spring-loaded" folders).
+            Timer {
+                id: springLoad
+                interval: 900
+                onTriggered: {
+                    if (!folderDrop.containsDrag) return
+                    const target = row.filePath
+                    Qt.callLater(() => view.fm.navigate(target)) // this delegate goes away
+                }
+            }
+        }
         required property double size
         required property double modified
         required property int childCount
+        required property string originalPath
 
         readonly property string kind: Icons.kindOf(isDir, special, suffix, isExec, name)
         readonly property bool isCurrent: view.keyboardNav && view.activeFocus && view.currentIndex === index
@@ -275,19 +404,23 @@ ListView {
 
         width: view.width - view.leftMargin - view.rightMargin
         height: view.rowHeight
+        property real dragFade: beingDragged ? 0.4 : 1
+        Behavior on dragFade { NumberAnimation { duration: Theme.durEffects } }
 
         Rectangle {
             anchors.fill: parent
             anchors.topMargin: 1
             anchors.bottomMargin: 1
-            radius: row.selected ? Theme.radiusLg
+            radius: row.dropTarget ? Theme.radiusMd
+                  : row.selected ? Theme.radiusLg
                   : mouse.pressed ? Theme.radiusSm
                   : height / 2
-            color: row.selected ? Theme.primaryContainer
+            color: row.dropTarget ? Theme.alpha(Theme.primary, 0.28)
+                 : row.selected ? Theme.primaryContainer
                  : mouse.pressed ? Theme.alpha(Theme.textColor, Theme.pressOpacity)
                  : mouse.containsMouse ? Theme.alpha(Theme.textColor, Theme.hoverOpacity)
                  : "transparent"
-            border.width: row.isCurrent ? 2 : 0
+            border.width: row.dropTarget || row.isCurrent ? 2 : 0
             border.color: Theme.primary
             Behavior on color { ColorAnimation { duration: Theme.durEffects } }
             Behavior on radius {
@@ -311,9 +444,12 @@ ListView {
                     anchors.verticalCenter: parent.verticalCenter
                     size: 30
                     kind: row.kind
+                    filePath: row.filePath
+                    modified: row.modified
+                    thumbnail: view.thumbnails
                     isLink: row.isLink
                     selected: row.selected
-                    opacity: row.isCut ? 0.4 : row.isHidden ? 0.55 : 1
+                    opacity: (row.isCut ? 0.4 : row.isHidden ? 0.55 : 1) * row.dragFade
                 }
                 Text {
                     anchors.left: g.right
@@ -327,7 +463,7 @@ ListView {
                     font.pixelSize: Theme.textMd
                     font.weight: row.selected ? Font.Medium : Font.Normal
                     color: row.selected ? Theme.primaryContainerText : Theme.textColor
-                    opacity: row.renaming ? 0 : row.isCut ? 0.45 : row.isHidden ? 0.6 : 1
+                    opacity: (row.renaming ? 0 : row.isCut ? 0.45 : row.isHidden ? 0.6 : 1) * row.dragFade
                 }
                 Loader {
                     z: 5
@@ -374,7 +510,8 @@ ListView {
                 visible: width > 0
                 anchors.verticalCenter: parent.verticalCenter
                 leftPadding: 12
-                text: Icons.kindLabel(row.kind, row.suffix)
+                text: view.fm.isTrash ? Fs.prettyPath(Fs.parent(row.originalPath))
+                                      : Icons.kindLabel(row.kind, row.suffix)
                 elide: Text.ElideRight
                 font.family: Theme.font
                 font.pixelSize: Theme.textSm
@@ -389,7 +526,20 @@ ListView {
             hoverEnabled: true
             preventStealing: true
             acceptedButtons: Qt.LeftButton | Qt.RightButton
-            onPressed: view.forceActiveFocus()
+            drag.target: row.renaming ? null : view.dragProxyItem
+            // Start the system drag once the pointer moves past the drag threshold.
+            drag.onActiveChanged: if (drag.active) Qt.callLater(view.startDrag)
+            onPressed: (m) => {
+                view.forceActiveFocus()
+                if (m.button !== Qt.LeftButton) return
+                view.keyboardNav = false
+                view.currentIndex = row.index
+                // Select on press so a drag carries this item; already-selected items wait
+                // for the click, so dragging a multi-selection (or Ctrl+drag) keeps it intact.
+                row.pressHandled = !row.selected
+                if (!row.selected) row.applySelection(m)
+                view.prepareDrag(view.dragProxyItem, row.kind)
+            }
             onClicked: (m) => {
                 view.keyboardNav = false
                 view.currentIndex = row.index
@@ -399,10 +549,7 @@ ListView {
                     view.contextMenuRequested(row.index, p.x, p.y)
                     return
                 }
-                const ctrl = m.modifiers & Qt.ControlModifier
-                const shift = m.modifiers & Qt.ShiftModifier
-                view.fm.select(row.index, shift ? (ctrl ? FileModel.RangeAdd : FileModel.Range)
-                                        : ctrl ? FileModel.Toggle : FileModel.Replace)
+                if (!row.pressHandled) row.applySelection(m)
             }
             onDoubleClicked: (m) => {
                 if (m.button === Qt.LeftButton && !(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))

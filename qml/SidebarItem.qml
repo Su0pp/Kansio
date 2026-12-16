@@ -12,6 +12,14 @@ Item {
     property string detail
 
     signal clicked
+    signal filesDropped(var urls)
+    signal menuRequested(real x, real y)
+    signal ejectClicked
+    property bool ejectable: false // shows an eject button
+    property bool busy: false       // mounting / unmounting
+    property bool dimmed: false     // e.g. a drive that isn't mounted
+    property bool acceptsDrops: true
+    readonly property bool dropTarget: drop.containsDrag
 
     implicitHeight: usage >= 0 ? 52 : 42
     implicitWidth: 200
@@ -21,8 +29,19 @@ Item {
         anchors.fill: parent
         anchors.topMargin: 1
         anchors.bottomMargin: 1
-        radius: mouse.pressed ? Theme.radiusMd : height / 2
-        color: root.active ? Theme.primaryContainer
+        radius: mouse.pressed || root.dropTarget ? Theme.radiusMd : height / 2
+        border.width: root.dropTarget ? 2 : 0
+        border.color: Theme.primary
+        scale: root.dropTarget ? 1.03 : 1
+        Behavior on scale {
+            NumberAnimation {
+                duration: Theme.durFastSpatial
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.curveFastSpatial
+            }
+        }
+        color: root.dropTarget ? Theme.alpha(Theme.primary, 0.28)
+             : root.active ? Theme.primaryContainer
              : mouse.pressed ? Theme.alpha(Theme.textColor, Theme.pressOpacity)
              : mouse.containsMouse ? Theme.alpha(Theme.textColor, Theme.hoverOpacity)
              : "transparent"
@@ -44,14 +63,17 @@ Item {
         width: 24
         horizontalAlignment: Text.AlignHCenter
         text: root.kind === "bookmark" ? Icons.bookmark
-            : root.kind === "system" ? Icons.harddisk
-            : root.kind === "drive" ? Icons.usb
+            : root.kind === "system" || root.kind === "drive" ? Icons.harddisk
+            : root.kind === "usb" ? Icons.usb
+            : root.kind === "optical" ? Icons.fileDisc
+            : root.kind === "encrypted" ? Icons.locked
             : Icons.glyph(root.kind)
         font.family: Theme.iconFont
         font.pixelSize: 19
+        opacity: root.dimmed ? 0.6 : 1
         color: root.active ? Theme.primaryContainerText
              : root.kind === "bookmark" ? Theme.magenta
-             : root.kind === "drive" || root.kind === "system" ? Theme.cyan
+             : ["drive", "system", "usb", "optical", "encrypted"].indexOf(root.kind) >= 0 ? Theme.cyan
              : Theme.blue
         Behavior on color { ColorAnimation { duration: Theme.durEffects } }
     }
@@ -60,7 +82,7 @@ Item {
         anchors.left: glyph.right
         anchors.leftMargin: 12
         anchors.right: parent.right
-        anchors.rightMargin: 16
+        anchors.rightMargin: root.ejectable || root.busy ? 44 : 16
         anchors.verticalCenter: parent.verticalCenter
         spacing: 5
 
@@ -71,7 +93,8 @@ Item {
             font.family: Theme.font
             font.pixelSize: Theme.textMd
             font.weight: root.active ? Font.DemiBold : Font.Normal
-            color: root.active ? Theme.primaryContainerText : Theme.textVariant
+            color: root.dropTarget ? Theme.alpha(Theme.primary, 0.28)
+             : root.active ? Theme.primaryContainerText : Theme.textVariant
         }
 
         Rectangle {
@@ -89,11 +112,72 @@ Item {
         }
     }
 
+    Text {
+        visible: root.detail.length > 0 && !root.ejectable && !root.busy && root.usage < 0
+        anchors.right: parent.right
+        anchors.rightMargin: 16
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.detail
+        font.family: Theme.font
+        font.pixelSize: 11
+        color: root.dropTarget ? Theme.alpha(Theme.primary, 0.28)
+             : root.active ? Theme.primaryContainerText : Theme.outline
+    }
+
+    // Busy indicator (mounting, unmounting, ejecting)
+    Rectangle {
+        id: spinner
+        visible: root.busy
+        width: 12; height: 12
+        anchors.right: parent.right
+        anchors.rightMargin: 18
+        anchors.verticalCenter: parent.verticalCenter
+        color: root.active ? Theme.primaryContainerText : Theme.primary
+        radius: 3
+        RotationAnimation on rotation { running: spinner.visible; loops: Animation.Infinite; from: 0; to: 360; duration: 900 }
+        SequentialAnimation on radius {
+            running: spinner.visible; loops: Animation.Infinite
+            NumberAnimation { to: 6; duration: 450 }
+            NumberAnimation { to: 3; duration: 450 }
+        }
+    }
+
+    DropArea {
+        id: drop
+        anchors.fill: parent
+        enabled: root.acceptsDrops
+        keys: ["text/uri-list"]
+        onEntered: (drag) => drag.accept(Qt.CopyAction)
+        onDropped: (d) => { root.filesDropped(d.urls); d.accept(Qt.CopyAction) }
+    }
+
     MouseArea {
         id: mouse
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.clicked()
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: (m) => {
+            if (m.button === Qt.RightButton) {
+                const p = mapToItem(null, m.x, m.y)
+                root.menuRequested(p.x, p.y)
+            } else {
+                root.clicked()
+            }
+        }
+    }
+
+    IconButton {
+        id: ejectBtn
+        visible: root.ejectable && !root.busy
+        anchors.right: parent.right
+        anchors.rightMargin: 6
+        anchors.verticalCenter: parent.verticalCenter
+        size: 32
+        iconSize: 17
+        icon: Icons.eject
+        tip: "Safely remove"
+        iconColor: root.active ? Theme.primaryContainerText : Theme.textVariant
+        onClicked: root.ejectClicked()
     }
 }

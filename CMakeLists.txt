@@ -5,11 +5,13 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Concurrent)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Concurrent DBus)
 qt_standard_project_setup()
 
 qt_add_executable(kansio
     src/main.cpp
+    src/thumbnails.h src/thumbnails.cpp
+    src/coverart.h src/coverart.cpp
 )
 
 set(KANSIO_QML
@@ -36,6 +38,8 @@ set(KANSIO_QML
     ConflictDialog.qml
     ConfirmDialog.qml
     RenameField.qml
+    OpenWithDialog.qml
+    PasswordDialog.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)
@@ -54,13 +58,15 @@ qt_add_qml_module(kansio
         src/filemodel.h src/filemodel.cpp
         src/fshelper.h src/fshelper.cpp
         src/fileops.h src/fileops.cpp
+        src/apps.h src/apps.cpp
+        src/drives.h src/drives.cpp
     QML_FILES ${KANSIO_QML_PATHS}
 )
 
 target_include_directories(kansio PRIVATE src)
 
 target_link_libraries(kansio PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent)
+    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent Qt6::DBus)
 
 include(GNUInstallDirs)
 install(TARGETS kansio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

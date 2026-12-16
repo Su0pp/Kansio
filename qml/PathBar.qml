@@ -8,13 +8,14 @@ Item {
     property string path
     property bool editing: false
     signal navigateTo(string path)
+    signal dropOn(var urls, string path)
     signal editFinished
 
     implicitHeight: 44
 
     function edit() {
         editing = true
-        input.text = Fs.prettyPath(path) + (path === "/" ? "" : "/")
+        input.text = path.startsWith("trash:") ? path : Fs.prettyPath(path) + (path === "/" ? "" : "/")
         input.forceActiveFocus()
         input.selectAll()
     }
@@ -90,7 +91,8 @@ Item {
                     anchors.topMargin: 4
                     anchors.bottomMargin: 4
                     radius: chipMouse.pressed ? Theme.radiusMd : height / 2
-                    color: crumb.last ? Theme.primaryContainer
+                    color: crumbDrop.containsDrag ? Theme.alpha(Theme.primary, 0.3)
+                         : crumb.last ? Theme.primaryContainer
                          : chipMouse.containsMouse ? Theme.alpha(Theme.textColor, Theme.hoverOpacity)
                          : "transparent"
                     Behavior on color { ColorAnimation { duration: Theme.durEffects } }
@@ -114,6 +116,7 @@ Item {
                         visible: crumb.index === 0
                         anchors.verticalCenter: parent.verticalCenter
                         text: crumb.modelData.kind === "home" ? Icons.home
+                            : crumb.modelData.kind === "trash" ? Icons.trash
                             : crumb.modelData.kind === "drive" ? Icons.usb
                             : Icons.computer
                         font.family: Theme.iconFont
@@ -128,6 +131,14 @@ Item {
                         font.weight: crumb.last ? Font.DemiBold : Font.Normal
                         color: crumb.last ? Theme.primaryContainerText : Theme.textVariant
                     }
+                }
+
+                DropArea {
+                    id: crumbDrop
+                    anchors.fill: parent
+                    keys: ["text/uri-list"]
+                    onEntered: (drag) => drag.accept(Qt.CopyAction)
+                    onDropped: (d) => { root.dropOn(d.urls, crumb.modelData.path); d.accept(Qt.CopyAction) }
                 }
 
                 MouseArea {

@@ -95,8 +95,7 @@ Item {
         enter: Transition {
             NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.durEffects }
         }
-        exit: Transition {
-            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 120 }
-        }
+        // No fade-out: a lingering tooltip would swallow clicks on whatever is under it.
+        exit: Transition {}
     }
 }
