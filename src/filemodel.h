@@ -7,6 +7,8 @@
 #include <QSet>
 #include <QTimer>
 #include <QVector>
+#include <atomic>
+#include <memory>
 #include <QtQml/qqmlregistration.h>
 
 struct FileEntry {
@@ -15,6 +17,8 @@ struct FileEntry {
     QString suffix;      // lower-case, without dot
     QString special;     // "home", "downloads", ... for XDG folders
     QString origPath;    // trash only: where it was deleted from
+    QString location;    // search results: the folder it's in
+    QString snippet;     // content search: the matching line
     qint64 deleted = 0;  // trash only: deletion time (ms)
     qint64 size = 0;
     qint64 mtime = 0;    // ms since epoch
@@ -58,12 +62,17 @@ class FileModel : public QAbstractListModel
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY historyChanged)
     Q_PROPERTY(bool canGoUp READ canGoUp NOTIFY pathChanged)
     Q_PROPERTY(bool isTrash READ isTrash NOTIFY pathChanged)
+    // Search mode: the list shows results from the current folder and below.
+    Q_PROPERTY(bool isSearch READ isSearch NOTIFY searchChanged)
+    Q_PROPERTY(bool searching READ searching NOTIFY searchChanged)
+    Q_PROPERTY(bool searchLimitHit READ searchLimitHit NOTIFY searchChanged)
+    Q_PROPERTY(int searchedFolders READ searchedFolders NOTIFY searchChanged)
 
 public:
     enum Roles {
         NameRole = Qt::UserRole + 1,
         PathRole, SuffixRole, SpecialRole, SizeRole, ModifiedRole,
-        ChildCountRole, IsDirRole, IsLinkRole, IsHiddenRole, IsExecRole, SelectedRole, IsCutRole, OriginalPathRole, DeletedRole
+        ChildCountRole, IsDirRole, IsLinkRole, IsHiddenRole, IsExecRole, SelectedRole, IsCutRole, OriginalPathRole, DeletedRole, LocationRole, SnippetRole
     };
     Q_ENUM(Roles)
 
@@ -96,6 +105,19 @@ public:
     bool canGoForward() const { return !m_forward.isEmpty(); }
     bool canGoUp() const;
     bool isTrash() const { return m_path.startsWith(QLatin1String("trash:")); }
+    bool isSearch() const { return m_searchMode; }
+    bool searching() const { return m_searchRunning; }
+    bool searchLimitHit() const { return m_searchLimitHit; }
+    int searchedFolders() const { return m_searchedFolders; }
+
+    // opts: query, contents (bool), kind ("", folder, image, audio, video, document,
+    // archive, code), minSize (bytes), maxAgeDays (0 = any), recursive (default true)
+    Q_INVOKABLE void search(const QVariantMap &opts);
+    Q_INVOKABLE void endSearch();
+    // After file operations in search mode: drop results that no longer exist,
+    // or follow a rename.
+    Q_INVOKABLE void pruneMissing();
+    Q_INVOKABLE void renamedInPlace(const QString &oldPath, const QString &newPath);
 
     void setShowHidden(bool v);
     void setFilter(const QString &f);
@@ -115,6 +137,10 @@ public:
 
     Q_INVOKABLE void select(int index, int mode);
     Q_INVOKABLE void selectAll();
+    // Selection box: remember the selection at the start, then each update replaces
+    // the box's part (added to the starting selection when `additive`).
+    Q_INVOKABLE void beginBandSelect(bool additive);
+    Q_INVOKABLE void bandSelect(int firstRow, int lastRow, const QVariantList &rows);
     Q_INVOKABLE void clearSelection();
     Q_INVOKABLE bool isSelected(int index) const;
     Q_INVOKABLE QStringList selectedPaths() const;
@@ -145,6 +171,7 @@ signals:
     void revealIndex(int index);
     // Emitted when a folder was swapped in (not on in-place refreshes).
     void folderLoaded();
+    void searchChanged();
     void renameRequested(int index);
     // The visible list was swapped in whole (hidden toggle, filter). `animate`
     // asks the view to replay its entry animation.
@@ -168,6 +195,17 @@ private:
     QVector<FileEntry> m_visible;
     QSet<QString> m_selected;
     QSet<QString> m_cut;
+    QSet<QString> m_bandBase;
+
+    bool m_searchMode = false;
+    bool m_searchRunning = false;
+    bool m_searchLimitHit = false;
+    int m_searchedFolders = 0;
+    QVariantMap m_lastSearch;
+    std::shared_ptr<std::atomic<int>> m_searchToken = std::make_shared<std::atomic<int>>(0);
+    QFuture<void> m_searchFuture;
+    void stopSearch();
+    void applySearchBatch(int token, const QVector<FileEntry> &batch, int folders, bool done, bool limit);
     QStringList m_pendingSelect;
     bool m_pendingRename = false;
     QTimer m_pendingExpiry;

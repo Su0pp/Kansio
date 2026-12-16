@@ -7,10 +7,11 @@ Item {
 
     property bool open: false
     property alias text: input.text
+    property string placeholder: "Filter this folder"
     signal done
 
     implicitHeight: 44
-    implicitWidth: open ? 260 : 44
+    implicitWidth: open ? 300 : 44
 
     Behavior on implicitWidth {
         NumberAnimation {
@@ -78,7 +79,7 @@ Item {
 
         Text {
             visible: !input.text.length
-            text: "Filter this folder"
+            text: root.placeholder
             font: input.font
             color: Theme.outline
         }

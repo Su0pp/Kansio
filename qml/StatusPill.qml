@@ -11,7 +11,11 @@ Rectangle {
         if (model.loading) return "Loading…"
         const n = model.count
         let s = n + (n === 1 ? " item" : " items")
-        if (model.filter.length)
+        if (model.isSearch) {
+            s = model.searching ? "Searching… " + n + " found"
+              : n + (n === 1 ? " result" : " results") + (model.searchLimitHit ? " (showing the first " + n + ")" : "")
+        }
+        else if (model.filter.length)
             s = n + " of " + model.totalCount + " match"
         const sel = model.selectionCount
         if (sel > 0) {
@@ -39,7 +43,7 @@ Rectangle {
     // Small M3-style loading indicator: a morphing square that spins.
     Rectangle {
         id: spinner
-        visible: root.model && root.model.loading
+        visible: root.model && (root.model.loading || root.model.searching)
         width: 12; height: 12
         x: 12
         anchors.verticalCenter: parent.verticalCenter

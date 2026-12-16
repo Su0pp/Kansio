@@ -11,6 +11,9 @@ MouseArea {
     // Pixels per wheel notch, before the speed multiplier.
     property real notch: 120
     property real speed: Number(Fs.setting("scroll/speed", 1.5))
+    // Hand the wheel to whatever is underneath once this view can't scroll further
+    // in that direction (scroll chaining, e.g. text box -> details pane).
+    property bool chain: false
 
     parent: flick
     x: 0
@@ -45,6 +48,11 @@ MouseArea {
             return
         }
         const base = glide.running ? target : flick.contentY
+        if (chain) {
+            const dy = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y
+            const atTop = base <= minY() + 0.5, atBottom = base >= maxY() - 0.5
+            if ((dy > 0 && atTop) || (dy < 0 && atBottom)) { wheel.accepted = false; return }
+        }
         // Wayland sends a pixelDelta for ordinary mouse wheels too, so only treat it as a
         // touchpad when the angle isn't whole wheel notches (multiples of 120).
         const notchy = wheel.angleDelta.y !== 0 && wheel.angleDelta.y % 120 === 0

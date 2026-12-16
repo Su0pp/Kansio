@@ -96,6 +96,56 @@ it prints what your mouse sends.
   `hyprpolkitagent` for anything that asks for a password. Without UDisks2 the
   sidebar falls back to listing mounted drives
 
+## Stage 6 — tabs, details pane
+
+- Tabs: each keeps its own folder, history, selection and scroll position; the tab bar
+  appears once you have two. Middle-click a folder (or a sidebar place) to open it in a
+  background tab; drop files on a tab to move/copy them there, or hover to switch to it
+- Tabs are restored on the next launch (unless you start Kansio with a folder argument)
+- Details pane (Ctrl+I or the toolbar button, drag its edge to resize): big preview with
+  thumbnails, the start of text files, folder sizes counted in the background, dimensions,
+  dates, owner and permissions, link targets, trash origin, free space; a summary for
+  multiple items, and the current folder when nothing is selected
+
+### 6.1
+- Scroll the tab bar with the mouse wheel; the current tab always slides into view
+- Details pane: audio and video details via `ffprobe` (part of `ffmpeg`): duration,
+  container, codecs and profiles, frame size and rate, colour depth / HDR, sample rate,
+  channels, bit depth, bitrates, track language, extra audio/subtitle tracks, and song
+  tags (title, artist, album, track, year, genre)
+- Text preview scrolls (up to 256 kB / 5000 lines) and is shown for any text file,
+  including configs and scripts without a known extension
+
+## Stage 7 — selection box, bookmarks, Quick Look
+
+- Drag on empty space to draw a selection box (Ctrl/Shift adds to the selection);
+  it scrolls when you reach the edge. In grid view the blank space beside an icon is
+  "empty"; in list view, dragging from the size/date/type columns draws the box
+  (a plain click there still selects the row)
+- Bookmarks: "Add to bookmarks" on folders, "Bookmark this folder" / Ctrl+D, drag folders
+  onto the sidebar's "Drop to bookmark" zone or the BOOKMARKS label; right-click a
+  bookmark to rename, reorder or remove it. Uses the GTK bookmarks file, so file pickers
+  and other file managers see the same list (network bookmarks are left untouched)
+- Quick Look (Space): large preview of the selection: full-resolution images, the
+  biggest thumbnail for videos/PDFs/songs with their media details alongside, and
+  scrollable text. Arrow keys step through files, Enter opens, Space/Esc closes
+
+### 7.1
+- Drag bookmarks up and down in the sidebar to reorder them
+
+## Stage 8 — search
+
+- Ctrl+F opens search with a row of options. "This folder" with nothing else set filters
+  the current folder as you type (as before). "Subfolders", "File contents", a type
+  (Folders, Images, Audio, Video, Documents, Archives, Code), a minimum size or a date
+  range turns it into a real search that streams results in from the background
+- Several words must all appear in the name; `*` and `?` work as wildcards (`*.jpg`)
+- File contents searches text files (binary files are skipped) and shows the matching
+  line in the details pane
+- List view gets a Folder column; right-click → "Open containing folder"
+- Results stay usable: open, rename, copy, trash, Quick Look; F5 reruns the search;
+  Esc or closing the search goes back to the folder. Up to 5000 results are shown
+
 ## Keys
 
 | Key | Action |
@@ -117,4 +167,11 @@ it prints what your mouse sends.
 | Ctrl+Z | Undo |
 | Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0 | Icon size |
 | Menu key | Context menu |
-| Ctrl+W, Ctrl+Q | Close |
+| Ctrl+T / Ctrl+W | New tab / close tab |
+| Ctrl+Shift+T | Reopen closed tab |
+| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / PgUp | Next / previous tab |
+| Alt+1 … Alt+9 | Go to tab (9 = last) |
+| Ctrl+I | Details pane |
+| Space | Quick Look |
+| Ctrl+D | Bookmark current folder |
+| Ctrl+Q | Quit |

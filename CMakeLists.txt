@@ -40,6 +40,12 @@ set(KANSIO_QML
     RenameField.qml
     OpenWithDialog.qml
     PasswordDialog.qml
+    TabPage.qml
+    TabBar.qml
+    PreviewPane.qml
+    InputDialog.qml
+    QuickLook.qml
+    SearchOptions.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)
@@ -60,6 +66,7 @@ qt_add_qml_module(kansio
         src/fileops.h src/fileops.cpp
         src/apps.h src/apps.cpp
         src/drives.h src/drives.cpp
+        src/fileinfo.h src/fileinfo.cpp
     QML_FILES ${KANSIO_QML_PATHS}
 )
 

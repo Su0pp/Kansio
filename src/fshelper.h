@@ -22,6 +22,15 @@ public:
     // Sidebar sections. Each entry: { name, path, kind }
     Q_INVOKABLE QVariantList places() const;
     Q_INVOKABLE QVariantList bookmarks() const;
+    // Bookmark editing (the GTK bookmarks file, shared with file pickers and other apps).
+    Q_INVOKABLE bool isBookmarked(const QString &path) const;
+    Q_INVOKABLE bool addBookmark(const QString &path);
+    Q_INVOKABLE bool removeBookmark(const QString &path);
+    Q_INVOKABLE bool renameBookmark(const QString &path, const QString &label);
+    // Moves the bookmark for `path` up (-1) or down (+1) among the bookmarks.
+    Q_INVOKABLE bool moveBookmark(const QString &path, int step);
+    // Rewrites the local bookmarks in this order (network ones keep their places).
+    Q_INVOKABLE bool reorderBookmarks(const QStringList &paths);
     // Each entry: { name, path, kind, total, free }
     Q_INVOKABLE QVariantList drives() const;
 
@@ -30,6 +39,8 @@ public:
     Q_INVOKABLE bool isDir(const QString &path) const;
     Q_INVOKABLE QString prettyPath(const QString &path) const;
     Q_INVOKABLE QString fileName(const QString &path) const;
+    // Human name for a folder: "Home", "Trash", "Computer", or its name.
+    Q_INVOKABLE QString displayName(const QString &path) const;
     // Breadcrumbs for the path bar: [{ name, path, kind }]
     Q_INVOKABLE QVariantList crumbs(const QString &path) const;
 
@@ -61,6 +72,12 @@ public:
     static QStringList trashDirs();
     static bool isTrashPath(const QString &p) { return p.startsWith(QLatin1String("trash:")); }
 
+signals:
+    void bookmarksChanged();
+
 private:
+    QStringList readBookmarkLines() const;
+    bool writeBookmarkLines(const QStringList &lines);
+    int bookmarkLine(const QStringList &lines, const QString &path) const;
     mutable QSettings m_settings;
 };

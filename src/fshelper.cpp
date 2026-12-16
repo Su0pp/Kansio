@@ -11,6 +11,7 @@
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QUrl>
+#include <QSaveFile>
 
 #include <unistd.h>
 
@@ -93,6 +94,133 @@ QVariantList FsHelper::bookmarks() const
     return out;
 }
 
+namespace {
+QString bookmarksFile()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+           + QStringLiteral("/gtk-3.0/bookmarks");
+}
+QString lineUrl(const QString &line)
+{
+    const int sp = line.indexOf(QLatin1Char(' '));
+    return sp < 0 ? line.trimmed() : line.left(sp);
+}
+} // namespace
+
+QStringList FsHelper::readBookmarkLines() const
+{
+    QFile f(bookmarksFile());
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    QStringList out;
+    for (const QString &l : QString::fromUtf8(f.readAll()).split(QLatin1Char('\n')))
+        if (!l.trimmed().isEmpty())
+            out << l.trimmed();
+    return out;
+}
+
+bool FsHelper::writeBookmarkLines(const QStringList &lines)
+{
+    QDir().mkpath(QFileInfo(bookmarksFile()).absolutePath());
+    QSaveFile f(bookmarksFile());
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
+        return false;
+    f.write(lines.join(QLatin1Char('\n')).toUtf8() + '\n');
+    if (!f.commit())
+        return false;
+    emit bookmarksChanged();
+    return true;
+}
+
+int FsHelper::bookmarkLine(const QStringList &lines, const QString &path) const
+{
+    for (int i = 0; i < lines.size(); ++i) {
+        const QUrl u(lineUrl(lines.at(i)));
+        if (u.isLocalFile() && QDir::cleanPath(u.toLocalFile()) == QDir::cleanPath(path))
+            return i;
+    }
+    return -1;
+}
+
+bool FsHelper::isBookmarked(const QString &path) const
+{
+    return bookmarkLine(readBookmarkLines(), path) >= 0;
+}
+
+bool FsHelper::addBookmark(const QString &path)
+{
+    QStringList lines = readBookmarkLines();
+    if (bookmarkLine(lines, path) >= 0 || !QFileInfo(path).isDir())
+        return false;
+    lines << QString::fromUtf8(QUrl::fromLocalFile(path).toEncoded());
+    return writeBookmarkLines(lines);
+}
+
+bool FsHelper::removeBookmark(const QString &path)
+{
+    QStringList lines = readBookmarkLines();
+    const int i = bookmarkLine(lines, path);
+    if (i < 0)
+        return false;
+    lines.removeAt(i);
+    return writeBookmarkLines(lines);
+}
+
+bool FsHelper::renameBookmark(const QString &path, const QString &label)
+{
+    QStringList lines = readBookmarkLines();
+    const int i = bookmarkLine(lines, path);
+    if (i < 0)
+        return false;
+    const QString url = lineUrl(lines.at(i));
+    const QString l = label.trimmed();
+    // An empty label (or the folder's own name) means "use the folder name".
+    lines[i] = (l.isEmpty() || l == QFileInfo(path).fileName()) ? url : url + QLatin1Char(' ') + l;
+    return writeBookmarkLines(lines);
+}
+
+bool FsHelper::moveBookmark(const QString &path, int step)
+{
+    QStringList lines = readBookmarkLines();
+    const int i = bookmarkLine(lines, path);
+    // Only move among local bookmarks (network ones stay where they are).
+    int j = i;
+    do {
+        j += step > 0 ? 1 : -1;
+    } while (j >= 0 && j < lines.size() && !QUrl(lineUrl(lines.at(j))).isLocalFile());
+    if (i < 0 || j < 0 || j >= lines.size())
+        return false;
+    lines.swapItemsAt(i, j);
+    return writeBookmarkLines(lines);
+}
+
+bool FsHelper::reorderBookmarks(const QStringList &paths)
+{
+    QStringList lines = readBookmarkLines();
+    QList<int> places;
+    QHash<QString, QString> byPath;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QUrl u(lineUrl(lines.at(i)));
+        if (!u.isLocalFile())
+            continue;
+        places << i;
+        byPath.insert(QDir::cleanPath(u.toLocalFile()), lines.at(i));
+    }
+    QStringList ordered;
+    for (const QString &p : paths) {
+        const QString key = QDir::cleanPath(p);
+        if (byPath.contains(key))
+            ordered << byPath.take(key);
+    }
+    for (const QString &rest : std::as_const(byPath))
+        ordered << rest; // anything not mentioned keeps going at the end
+    if (ordered.size() != places.size())
+        return false;
+    for (int k = 0; k < places.size(); ++k)
+        lines[places[k]] = ordered[k];
+    return writeBookmarkLines(lines);
+}
+
 QVariantList FsHelper::drives() const
 {
     QVariantList out;
@@ -173,6 +301,17 @@ QString FsHelper::fileName(const QString &path) const
         return QStringLiteral("Trash");
     if (path == QLatin1String("/"))
         return QStringLiteral("/");
+    return QFileInfo(path).fileName();
+}
+
+QString FsHelper::displayName(const QString &path) const
+{
+    if (isTrashPath(path))
+        return QStringLiteral("Trash");
+    if (path == QDir::homePath())
+        return QStringLiteral("Home");
+    if (path == QLatin1String("/"))
+        return QStringLiteral("Computer");
     return QFileInfo(path).fileName();
 }
 

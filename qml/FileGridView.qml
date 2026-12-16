@@ -11,6 +11,68 @@ GridView {
     signal backgroundClicked
     signal zoomRequested(int steps)
     signal dropRequested(var urls, string dest)
+    signal openInNewTab(string path)
+
+    // ---- selection box (drag on empty space)
+    property bool banding: false
+    property bool bandAdditive: false
+    property point bandStart: Qt.point(0, 0)  // content coordinates
+    property point bandEnd: Qt.point(0, 0)
+    property point bandViewPt: Qt.point(0, 0) // pointer, view coordinates
+    function updateBand() {
+        const p = view.mapToItem(view.contentItem, bandViewPt.x, bandViewPt.y)
+        bandEnd = p
+        fm.bandSelect(0, 0, rowsInBand(Math.min(bandStart.x, p.x), Math.min(bandStart.y, p.y),
+                                       Math.max(bandStart.x, p.x), Math.max(bandStart.y, p.y)))
+    }
+    Rectangle {
+        parent: view.contentItem
+        z: 20
+        visible: view.banding
+        x: Math.min(view.bandStart.x, view.bandEnd.x)
+        y: Math.min(view.bandStart.y, view.bandEnd.y)
+        width: Math.abs(view.bandEnd.x - view.bandStart.x)
+        height: Math.abs(view.bandEnd.y - view.bandStart.y)
+        radius: Math.min(12, width / 2, height / 2)
+        color: Theme.alpha(Theme.primary, 0.14)
+        border.width: 1.5
+        border.color: Theme.alpha(Theme.primary, 0.8)
+    }
+    // Keep extending the box while the pointer sits near the top or bottom edge.
+    Timer {
+        interval: 16
+        repeat: true
+        running: view.banding
+        onTriggered: {
+            const edge = 48, vy = view.bandViewPt.y
+            let d = 0
+            if (vy < edge) d = -(edge - vy) * 0.6
+            else if (vy > view.height - edge) d = (vy - (view.height - edge)) * 0.6
+            if (d === 0) return
+            const minY = view.originY - view.topMargin
+            const maxY = Math.max(minY, view.originY + view.contentHeight + view.bottomMargin - view.height)
+            view.contentY = Math.max(minY, Math.min(maxY, view.contentY + d))
+            view.updateBand()
+        }
+    }
+    function rowsInBand(x0, y0, x1, y1) {
+        const out = []
+        const cw = cellWidth, ch = cellHeight, cols = columns
+        const r0 = Math.max(0, Math.floor((y0 - originY) / ch))
+        const r1 = Math.floor((y1 - originY) / ch)
+        const c0 = Math.max(0, Math.floor(x0 / cw))
+        const c1 = Math.min(cols - 1, Math.floor(x1 / cw))
+        for (let r = r0; r <= r1; ++r)
+            for (let c = c0; c <= c1; ++c) {
+                const i = r * cols + c
+                if (i >= count) break
+                // only the visible card, not the blank space around it
+                const w = Math.min(cw - 6, iconSize + 52)
+                const ix = c * cw + (cw - w) / 2, iy = originY + r * ch + 3
+                if (ix < x1 && ix + w > x0 && iy < y1 && iy + ch - 6 > y0) out.push(i)
+            }
+        return out
+    }
 
     // ---- drag and drop
     property bool dragging: false   // a drag that started in this view is in progress
@@ -119,8 +181,10 @@ GridView {
         renamingPath = ""
         if (commit) {
             const err = FileOps.rename(path, newName)
+            const np = Fs.parent(path) + (Fs.parent(path) === "/" ? "" : "/") + newName
             if (err) view.renameError(err)
-            else fm.selectWhenReady([Fs.parent(path) + (Fs.parent(path) === "/" ? "" : "/") + newName], false)
+            else if (fm.isSearch) fm.renamedInPlace(path, np)
+            else fm.selectWhenReady([np], false)
         }
         forceActiveFocus()
     }
@@ -227,6 +291,8 @@ GridView {
 
     // Empty-space clicks clear the selection.
     MouseArea {
+        // Inside the scrolling content, under the items: blank space + selection box.
+        parent: view.contentItem
         z: -1
         width: view.width
         height: Math.max(view.height, view.contentHeight + view.topMargin + view.bottomMargin)
@@ -234,12 +300,41 @@ GridView {
         x: -view.leftMargin
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         preventStealing: true
-        onPressed: view.forceActiveFocus()
+        property point pressPt: Qt.point(0, 0)
+        property bool suppressClick: false
+        onPressed: (m) => {
+            view.forceActiveFocus()
+            pressPt = Qt.point(m.x, m.y)
+            if (m.button === Qt.LeftButton) {
+                view.bandStart = mapToItem(view.contentItem, m.x, m.y)
+                view.bandEnd = view.bandStart
+                view.bandAdditive = (m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+            }
+        }
+        onPositionChanged: (m) => {
+            if (!(pressedButtons & Qt.LeftButton)) return
+            if (!view.banding && Math.hypot(m.x - pressPt.x, m.y - pressPt.y) > 6) {
+                view.banding = true
+                view.keyboardNav = false
+                view.fm.beginBandSelect(view.bandAdditive)
+            }
+            if (view.banding) {
+                view.bandViewPt = mapToItem(view, m.x, m.y)
+                view.updateBand()
+            }
+        }
+        onReleased: {
+            if (view.banding) {
+                view.banding = false
+                suppressClick = true
+            }
+        }
         onClicked: (m) => {
+            if (suppressClick) { suppressClick = false; return }
             if (m.button === Qt.RightButton) {
                 const p = mapToItem(null, m.x, m.y)
                 view.contextMenuRequested(-1, p.x, p.y)
-            } else {
+            } else if (!(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
                 view.backgroundClicked()
             }
         }
@@ -333,8 +428,13 @@ GridView {
 
         Rectangle {
             id: card
-            anchors.fill: parent
+            // The item is the icon + name; blank space beside it belongs to the
+            // background, so a selection box can start there.
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.horizontalCenter: parent.horizontalCenter
             anchors.margins: 3
+            width: Math.min(cell.width - 6, view.iconSize + 52)
             radius: cell.dropTarget ? Theme.radiusXlx
                   : cell.selected ? Theme.radiusXl
                   : mouse.pressed ? Theme.radiusMd
@@ -417,12 +517,11 @@ GridView {
 
         MouseArea {
             id: mouse
-            anchors.fill: parent
+            anchors.fill: card
             enabled: !cell.renaming
-            anchors.margins: 3
             hoverEnabled: true
             preventStealing: true
-            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
             drag.target: cell.renaming ? null : view.dragProxyItem
             // Start the system drag once the pointer moves past the drag threshold.
             drag.onActiveChanged: if (drag.active) Qt.callLater(view.startDrag)
@@ -438,6 +537,10 @@ GridView {
                 view.prepareDrag(view.dragProxyItem, cell.kind)
             }
             onClicked: (m) => {
+                if (m.button === Qt.MiddleButton) {
+                    if (cell.isDir) view.openInNewTab(cell.filePath)
+                    return
+                }
                 view.keyboardNav = false
                 view.currentIndex = cell.index
                 if (m.button === Qt.RightButton) {

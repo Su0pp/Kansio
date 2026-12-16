@@ -4,6 +4,8 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QElapsedTimer>
+#include <QRegularExpression>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -192,6 +194,8 @@ FileModel::FileModel(QObject *parent)
 
 FileModel::~FileModel()
 {
+    m_searchToken->store(-1);
+    m_searchFuture.waitForFinished();
     m_watcher.waitForFinished();
 }
 
@@ -222,6 +226,8 @@ QVariant FileModel::data(const QModelIndex &index, int role) const
     case IsCutRole: return m_cut.contains(e.path);
     case OriginalPathRole: return e.origPath;
     case DeletedRole: return e.deleted;
+    case LocationRole: return e.location;
+    case SnippetRole: return e.snippet;
     }
     return {};
 }
@@ -234,6 +240,7 @@ QHash<int, QByteArray> FileModel::roleNames() const
         {ChildCountRole, "childCount"}, {IsDirRole, "isDir"}, {IsLinkRole, "isLink"},
         {IsHiddenRole, "isHidden"}, {IsExecRole, "isExec"}, {SelectedRole, "selected"},
         {IsCutRole, "isCut"}, {OriginalPathRole, "originalPath"}, {DeletedRole, "deletedAt"},
+        {LocationRole, "location"}, {SnippetRole, "snippet"},
     };
 }
 
@@ -302,6 +309,10 @@ void FileModel::up()
 
 void FileModel::refresh()
 {
+    if (m_searchMode) {
+        search(m_lastSearch); // F5 reruns the search
+        return;
+    }
     if (!m_path.isEmpty())
         load(m_path, true);
 }
@@ -339,6 +350,13 @@ void FileModel::activateSelection()
 
 void FileModel::load(const QString &path, bool inPlace)
 {
+    if (m_searchMode && !inPlace) {
+        stopSearch();
+        m_searchMode = false;
+        emit searchChanged();
+    } else if (m_searchMode) {
+        return; // the watcher is off while searching; ignore stray refreshes
+    }
     ++m_generation;
     m_pendingInPlace = inPlace;
     if (!inPlace) {
@@ -658,6 +676,31 @@ void FileModel::selectAll()
     emitSelectionRoles();
 }
 
+void FileModel::beginBandSelect(bool additive)
+{
+    m_bandBase = additive ? m_selected : QSet<QString>();
+}
+
+void FileModel::bandSelect(int, int, const QVariantList &rows)
+{
+    QSet<QString> next = m_bandBase;
+    int first = -1;
+    for (const QVariant &v : rows) {
+        const int r = v.toInt();
+        if (r >= 0 && r < m_visible.size()) {
+            next.insert(m_visible.at(r).path);
+            if (first < 0 || r < first)
+                first = r;
+        }
+    }
+    if (next == m_selected)
+        return;
+    m_selected = std::move(next);
+    if (first >= 0)
+        m_anchor = first;
+    emitSelectionRoles();
+}
+
 void FileModel::clearSelection()
 {
     if (m_selected.isEmpty())
@@ -717,6 +760,7 @@ QVariantMap FileModel::get(int i) const
         {"isDir", e.isDir}, {"isLink", e.isLink}, {"isHidden", e.isHidden},
         {"isExec", e.isExec}, {"selected", m_selected.contains(e.path)},
         {"originalPath", e.origPath}, {"deletedAt", e.deleted},
+        {"location", e.location}, {"snippet", e.snippet},
     };
 }
 
@@ -785,4 +829,255 @@ bool FileModel::applyPendingSelection()
     m_pendingSelect.clear();
     m_pendingExpiry.stop();
     return true;
+}
+
+// ---------------------------------------------------------------- search
+
+namespace {
+
+const QSet<QString> &kindSet(const QString &kind)
+{
+    static const QHash<QString, QSet<QString>> kinds{
+        {"image", {"png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "tif", "tiff", "heic",
+                   "jxl", "ico", "xcf", "kra", "psd", "raw", "cr2", "nef", "arw", "dng"}},
+        {"audio", {"mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma", "alac", "aiff", "mka", "wv", "ape"}},
+        {"video", {"mp4", "mkv", "webm", "avi", "mov", "wmv", "flv", "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp"}},
+        {"document", {"pdf", "doc", "docx", "odt", "rtf", "txt", "md", "markdown", "epub", "xls", "xlsx",
+                      "ods", "csv", "ppt", "pptx", "odp", "tex", "org", "djvu"}},
+        {"archive", {"zip", "tar", "gz", "xz", "zst", "bz2", "7z", "rar", "tgz", "lz4", "iso", "deb", "rpm",
+                     "appimage", "flatpak", "jar", "cab"}},
+        {"code", {"c", "cc", "cpp", "cxx", "h", "hh", "hpp", "py", "js", "mjs", "ts", "tsx", "jsx", "rs",
+                  "go", "java", "kt", "lua", "qml", "sh", "bash", "zsh", "fish", "json", "jsonc", "yaml",
+                  "yml", "toml", "xml", "html", "htm", "css", "scss", "cmake", "nix", "zig", "rb", "php",
+                  "cs", "swift", "dart", "vue", "svelte", "conf", "ini", "kdl"}},
+    };
+    static const QSet<QString> none;
+    auto it = kinds.constFind(kind);
+    return it == kinds.constEnd() ? none : *it;
+}
+
+// Case-insensitive search of a file's text; returns the matching line (trimmed) or "".
+QString findInFile(const QString &path, qint64 size, const QByteArray &needleLower,
+                   const std::atomic<int> &token, int me)
+{
+    if (size <= 0 || size > 64LL * 1024 * 1024)
+        return {};
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    QByteArray chunk = f.read(1 << 20);
+    if (chunk.left(4096).contains('\0'))
+        return {}; // binary
+    QByteArray carry;
+    while (!chunk.isEmpty()) {
+        if (token.load() != me)
+            return {};
+        const QByteArray hay = carry + chunk;
+        const int at = hay.toLower().indexOf(needleLower);
+        if (at >= 0) {
+            int s = hay.lastIndexOf('\n', at);
+            int e = hay.indexOf('\n', at);
+            s = s < 0 ? 0 : s + 1;
+            e = e < 0 ? hay.size() : e;
+            QString line = QString::fromUtf8(hay.mid(s, e - s)).simplified();
+            if (line.size() > 160) {
+                const int col = std::max(0, int(at - s) - 50);
+                line = QStringLiteral("…") + line.mid(col, 150) + QStringLiteral("…");
+            }
+            return line.isEmpty() ? QStringLiteral("(match)") : line;
+        }
+        carry = hay.right(needleLower.size());
+        chunk = f.read(1 << 20);
+    }
+    return {};
+}
+
+} // namespace
+
+void FileModel::stopSearch()
+{
+    m_searchToken->fetch_add(1); // the worker notices and quits
+    m_searchRunning = false;
+}
+
+void FileModel::search(const QVariantMap &opts)
+{
+    stopSearch();
+    const int me = m_searchToken->load();
+    m_lastSearch = opts;
+    m_searchMode = true;
+    m_searchRunning = true;
+    m_searchLimitHit = false;
+    m_searchedFolders = 0;
+    setError(QString());
+    setLoading(false);
+    watch(QString()); // results don't follow the folder watcher
+    m_all.clear();
+    m_selected.clear();
+    m_anchor = -1;
+    resetVisible();
+    emit selectionChanged();
+    emit searchChanged();
+
+    const QString root = m_path;
+    const bool hidden = m_showHidden;
+    auto token = m_searchToken;
+
+    m_searchFuture = QtConcurrent::run([this, opts, root, hidden, token, me] {
+        const QString query = opts.value("query").toString().trimmed();
+        const bool contents = opts.value("contents").toBool() && !query.isEmpty();
+        const QString kind = opts.value("kind").toString();
+        const qint64 minSize = opts.value("minSize").toLongLong();
+        const int maxAgeDays = opts.value("maxAgeDays").toInt();
+        const qint64 newerThan = maxAgeDays > 0
+            ? QDateTime::currentDateTime().addDays(-maxAgeDays).toMSecsSinceEpoch() : 0;
+        const QSet<QString> &kinds = kindSet(kind);
+        const QByteArray needle = query.toUtf8().toLower();
+
+        // "*.jpg" style patterns match the whole name; plain words just need to appear.
+        const bool wildcard = query.contains(QLatin1Char('*')) || query.contains(QLatin1Char('?'));
+        QRegularExpression rx;
+        if (wildcard)
+            rx = QRegularExpression(QRegularExpression::wildcardToRegularExpression(query),
+                                    QRegularExpression::CaseInsensitiveOption);
+        const QStringList terms = wildcard ? QStringList() : query.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+
+        constexpr int kLimit = 5000;
+        QVector<FileEntry> batch;
+        int found = 0, folders = 0;
+        QElapsedTimer tick;
+        tick.start();
+        auto flush = [&](bool done, bool limit) {
+            QMetaObject::invokeMethod(this, [this, me, batch, folders, done, limit] {
+                applySearchBatch(me, batch, folders, done, limit);
+            }, Qt::QueuedConnection);
+            batch.clear();
+        };
+
+        QDir::Filters filters = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
+        if (hidden)
+            filters |= QDir::Hidden;
+        const bool recursive = opts.value("recursive", true).toBool();
+        QDirIterator it(root, filters, recursive ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags);
+        while (it.hasNext()) {
+            if (token->load() != me)
+                return;
+            const QString path = it.next();
+            const QFileInfo fi = it.fileInfo();
+            const bool isDir = fi.isDir() && !fi.isSymLink();
+            if (isDir) {
+                ++folders;
+                // Virtual filesystems are huge and meaningless to search.
+                if (root == QLatin1String("/") && (path == QLatin1String("/proc") || path == QLatin1String("/sys")
+                                                   || path == QLatin1String("/dev") || path == QLatin1String("/run")))
+                    continue;
+            }
+            const QString name = fi.fileName();
+
+            // Filters first (cheap)
+            if (kind == QLatin1String("folder") ? !fi.isDir()
+                : (!kind.isEmpty() && (fi.isDir() || !kinds.contains(fi.suffix().toLower()))))
+                continue;
+            if (minSize > 0 && (fi.isDir() || fi.size() < minSize))
+                continue;
+            if (newerThan > 0 && fi.lastModified().toMSecsSinceEpoch() < newerThan)
+                continue;
+
+            bool nameHit = true;
+            if (wildcard)
+                nameHit = rx.match(name).hasMatch();
+            else
+                for (const QString &t : terms)
+                    if (!name.contains(t, Qt::CaseInsensitive)) { nameHit = false; break; }
+
+            QString snippet;
+            if (!nameHit && contents && fi.isFile())
+                snippet = findInFile(path, fi.size(), needle, *token, me);
+            if (!nameHit && snippet.isEmpty())
+                continue;
+
+            FileEntry e;
+            e.name = name;
+            e.path = path;
+            e.location = fi.absolutePath();
+            e.snippet = snippet;
+            e.isLink = fi.isSymLink();
+            e.isDir = fi.isDir();
+            e.isHidden = name.startsWith(QLatin1Char('.'));
+            e.mtime = fi.lastModified().toMSecsSinceEpoch();
+            if (!e.isDir) {
+                e.size = fi.size();
+                e.suffix = (e.isHidden && name.indexOf(QLatin1Char('.'), 1) < 0) ? QString() : fi.suffix().toLower();
+                e.isExec = fi.isExecutable();
+            }
+            batch.push_back(std::move(e));
+            if (++found >= kLimit) {
+                flush(true, true);
+                return;
+            }
+            if (tick.elapsed() > 150) {
+                tick.restart();
+                flush(false, false);
+            }
+        }
+        flush(true, false);
+    });
+}
+
+void FileModel::applySearchBatch(int token, const QVector<FileEntry> &batch, int folders, bool done, bool limit)
+{
+    if (token != m_searchToken->load() || !m_searchMode)
+        return; // an older search
+    m_searchedFolders = folders;
+    if (!batch.isEmpty()) {
+        m_all += batch;
+        mergeVisible(); // keeps the current sort, animates new rows in
+    }
+    if (done) {
+        m_searchRunning = false;
+        m_searchLimitHit = limit;
+    }
+    emit searchChanged();
+}
+
+void FileModel::endSearch()
+{
+    if (!m_searchMode)
+        return;
+    stopSearch();
+    m_searchMode = false;
+    emit searchChanged();
+    load(m_path, false);
+}
+
+void FileModel::pruneMissing()
+{
+    if (!m_searchMode)
+        return;
+    QVector<FileEntry> keep;
+    for (const FileEntry &e : std::as_const(m_all))
+        if (QFileInfo::exists(e.path) || QFileInfo(e.path).isSymLink())
+            keep << e;
+    if (keep.size() == m_all.size())
+        return;
+    m_all = keep;
+    mergeVisible();
+    pruneSelection();
+}
+
+void FileModel::renamedInPlace(const QString &oldPath, const QString &newPath)
+{
+    for (FileEntry &e : m_all) {
+        if (e.path == oldPath) {
+            e.path = newPath;
+            e.name = QFileInfo(newPath).fileName();
+            e.suffix = QFileInfo(newPath).suffix().toLower();
+        }
+    }
+    const bool wasSelected = m_selected.remove(oldPath);
+    resetVisible();
+    if (wasSelected) {
+        m_selected.insert(newPath);
+        emitSelectionRoles();
+    }
 }

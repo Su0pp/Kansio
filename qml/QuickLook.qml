@@ -1,0 +1,329 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Window
+import Kansio
+
+// Space: a large preview of the selected file. Arrow keys step through the
+// folder, Enter opens, Space/Esc closes.
+Popup {
+    id: root
+
+    property string path: ""
+    property int position: 0   // 1-based, for the "3 / 26" counter
+    property int total: 0
+    signal step(int dx, int dy)
+    signal openRequested
+    signal openWithRequested(string path)
+
+    function show(p, pos, count) {
+        path = p
+        position = pos
+        total = count
+        if (!opened) open()
+        keys.forceActiveFocus()
+    }
+
+    FileInfo {
+        id: loader
+        paths: root.opened && root.path ? [root.path] : []
+    }
+    readonly property var info: loader.info
+    readonly property string name: info.name || Fs.fileName(path)
+    readonly property string suffix: {
+        const d = name.lastIndexOf(".")
+        return d > 0 ? name.substring(d + 1).toLowerCase() : ""
+    }
+    readonly property string kind: info.isDir ? "folder" : Icons.kindOf(false, "", suffix, !!info.executable, name)
+    // Only when Qt could read the image's size; broken files fall back to the icon.
+    readonly property bool isImage: !info.isDir && (info.mime || "").startsWith("image/") && (info.width || 0) > 0
+    readonly property bool hasMedia: !!info.media && !!info.media.sections && info.media.sections.length > 0
+    readonly property bool isText: !!info.text
+
+    parent: Overlay.overlay
+    anchors.centerIn: parent
+    width: parent.width * 0.86
+    height: parent.height * 0.88
+    modal: true
+    focus: true
+    padding: 0
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+    Overlay.modal: Rectangle { color: Theme.alpha(Theme.bgDark, 0.72) }
+    background: Rectangle {
+        color: Theme.surfaceContainer
+        radius: Theme.radiusXlx
+        border.width: 1
+        border.color: Theme.alpha(Theme.fg, 0.06)
+    }
+
+    enter: Transition {
+        ParallelAnimation {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.durEffects }
+            NumberAnimation {
+                property: "scale"; from: 0.88; to: 1
+                duration: Theme.durSpatial
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.curveSpatial
+            }
+        }
+    }
+    exit: Transition {
+        ParallelAnimation {
+            NumberAnimation { property: "opacity"; to: 0; duration: 140 }
+            NumberAnimation { property: "scale"; to: 0.94; duration: 140 }
+        }
+    }
+
+    contentItem: Item {
+        id: keys
+        focus: true
+        Keys.onPressed: (e) => {
+            switch (e.key) {
+            case Qt.Key_Space:
+            case Qt.Key_Escape: root.close(); break
+            case Qt.Key_Left: root.step(-1, 0); break
+            case Qt.Key_Right: root.step(1, 0); break
+            case Qt.Key_Up: root.step(0, -1); break
+            case Qt.Key_Down: root.step(0, 1); break
+            case Qt.Key_Return:
+            case Qt.Key_Enter: root.close(); root.openRequested(); break
+            default: return
+            }
+            e.accepted = true
+        }
+
+        // ---------------- header
+        Item {
+            id: header
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 16
+            height: 44
+
+            FileGlyph {
+                id: hIcon
+                anchors.verticalCenter: parent.verticalCenter
+                size: 36
+                kind: root.kind
+            }
+            Column {
+                anchors.left: hIcon.right
+                anchors.leftMargin: 12
+                anchors.right: actions.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                Text {
+                    width: parent.width
+                    elide: Text.ElideMiddle
+                    text: root.name
+                    font.family: Theme.font
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    color: Theme.textColor
+                }
+                Text {
+                    width: parent.width
+                    elide: Text.ElideRight
+                    text: {
+                        const bits = [root.info.typeName || ""]
+                        if (root.info.isDir) bits.push((root.info.files || 0) + " files" + (loader.counting ? "…" : ""))
+                        else if (root.info.size !== undefined) bits.push(Fs.formatSize(root.info.size))
+                        if (root.info.width) bits.push(root.info.width + " × " + root.info.height)
+                        const m = root.info.media
+                        if (m && m.sections) for (const sec of m.sections) for (const r of sec.rows)
+                            if (r[0] === "Duration" || r[0] === "Frame size") bits.push(r[1])
+                        return bits.filter(b => b).join("  ·  ")
+                    }
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm
+                    color: Theme.textVariant
+                }
+            }
+            Row {
+                id: actions
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.total > 1
+                    rightPadding: 8
+                    text: root.position + " / " + root.total
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm
+                    color: Theme.outline
+                }
+                IconButton { icon: Icons.back; tip: "Previous (←)"; enabled: root.position > 1; onClicked: root.step(-1, 0) }
+                IconButton { icon: Icons.forward; tip: "Next (→)"; enabled: root.position < root.total; onClicked: root.step(1, 0) }
+                M3Button {
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 36
+                    style: "tonal"
+                    icon: root.info.isDir ? Icons.folderOpen : Icons.openWith
+                    text: "Open"
+                    onClicked: { root.close(); root.openRequested() }
+                }
+                IconButton {
+                    icon: Icons.fileApp
+                    tip: "Open with…"
+                    visible: !root.info.isDir
+                    onClicked: { root.close(); root.openWithRequested(root.path) }
+                }
+                IconButton { icon: Icons.close; tip: "Close (Space)"; onClicked: root.close() }
+            }
+        }
+
+        // ---------------- body
+        Item {
+            id: body
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: header.bottom
+            anchors.bottom: parent.bottom
+            anchors.margins: 16
+            anchors.topMargin: 12
+
+            // Full-resolution image (sharper than any thumbnail)
+            Image {
+                id: fullImage
+                anchors.fill: parent
+                visible: root.isImage
+                fillMode: Image.PreserveAspectFit
+                asynchronous: true
+                autoTransform: true
+                cache: false
+                mipmap: true
+                sourceSize: Qt.size(Math.round(width * Screen.devicePixelRatio), Math.round(height * Screen.devicePixelRatio))
+                source: root.isImage && root.path ? "file://" + encodeURI(root.path).replace(/#/g, "%23").replace(/\?/g, "%3F") : ""
+                opacity: status === Image.Ready ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 160 } }
+            }
+
+            // Text: the whole preview, scrollable
+            Rectangle {
+                anchors.fill: parent
+                visible: root.isText && !root.isImage
+                radius: Theme.radiusLg
+                color: Theme.bgDark
+                Flickable {
+                    id: textFlick
+                    anchors.fill: parent
+                    anchors.margins: 18
+                    anchors.rightMargin: 8
+                    contentHeight: qlText.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    ScrollBar.vertical: ScrollBarM3 {}
+                    WheelScroller { flick: textFlick; notch: 80 }
+                    TextEdit {
+                        id: qlText
+                        width: textFlick.width - 14
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.WrapAnywhere
+                        text: root.info.text || ""
+                        font.family: Theme.iconFont
+                        font.pixelSize: 13
+                        color: Theme.fgDark
+                        selectionColor: Theme.primaryContainer
+                    }
+                }
+                Connections {
+                    target: root
+                    function onPathChanged() { textFlick.contentY = 0 }
+                }
+            }
+
+            // Everything else: the biggest thumbnail (video frame, album art, PDF page...)
+            // or the file-type icon, next to its media details.
+            Item {
+                anchors.fill: parent
+                visible: !root.isImage && !root.isText
+
+                FileGlyph {
+                    id: bigThumb
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: root.hasMedia ? (parent.width - mediaCol.width - 24 - width) / 2
+                                     : (parent.width - width) / 2
+                    size: Math.min(parent.height, (root.hasMedia ? parent.width - mediaCol.width - 24 : parent.width), 1024)
+                    kind: root.kind
+                    filePath: root.info.isDir ? "" : root.path
+                    modified: root.info.modified || 0
+                    thumbnail: true
+                }
+
+                Flickable {
+                    id: mediaFlick
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: mediaCol.width
+                    contentHeight: mediaCol.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
+                    clip: true
+                    visible: root.hasMedia
+                    Column {
+                        id: mediaCol
+                        width: 320
+                        spacing: 10
+                        Repeater {
+                            model: root.info.media && root.info.media.sections ? root.info.media.sections : []
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: mediaCol.width
+                                height: secCol.implicitHeight + 16
+                                radius: Theme.radiusLg
+                                color: Theme.surfaceContainerHigh
+                                Column {
+                                    id: secCol
+                                    x: 14; y: 8
+                                    width: parent.width - 28
+                                    Text {
+                                        text: modelData.title.toUpperCase()
+                                        topPadding: 4
+                                        bottomPadding: 2
+                                        font.family: Theme.font
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                        font.letterSpacing: 0.6
+                                        color: Theme.primary
+                                    }
+                                    Repeater {
+                                        model: modelData.rows
+                                        delegate: Item {
+                                            required property var modelData
+                                            width: secCol.width
+                                            height: Math.max(28, v.implicitHeight + 10)
+                                            Text {
+                                                id: l
+                                                width: 100
+                                                y: 5
+                                                text: modelData[0]
+                                                font.family: Theme.font
+                                                font.pixelSize: Theme.textSm
+                                                color: Theme.outline
+                                            }
+                                            Text {
+                                                id: v
+                                                anchors.left: l.right
+                                                anchors.right: parent.right
+                                                y: 5
+                                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                                text: modelData[1]
+                                                font.family: Theme.font
+                                                font.pixelSize: Theme.textSm
+                                                color: Theme.textColor
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

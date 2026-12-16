@@ -17,7 +17,7 @@ ApplicationWindow {
     minimumHeight: 420
     visible: true
     color: Theme.surfaceDim
-    title: Fs.fileName(fileModel.path) + " — Kansio"
+    title: Fs.displayName(fileModel.path) + " — Kansio"
     font.family: Theme.font
 
     property string viewMode: String(Fs.setting("view/mode", "grid"))
@@ -38,40 +38,105 @@ ApplicationWindow {
     onThumbnailsChanged: Fs.setSetting("view/thumbnails", thumbnails)
 
     onClosing: {
+        saveSession()
         Fs.setSetting("window/width", width)
         Fs.setSetting("window/height", height)
     }
 
-    FileModel {
-        id: fileModel
-        showHidden: win.boolSetting("view/showHidden", false)
-        sortKey: win.intSetting("view/sortKey", 0)
-        sortAscending: win.boolSetting("view/sortAscending", true)
-        filter: search.text
+    // ------------------------------------------------------------ shared view options
 
-        onShowHiddenChanged: Fs.setSetting("view/showHidden", showHidden)
-        onSortKeyChanged: Fs.setSetting("view/sortKey", sortKey)
-        onSortAscendingChanged: Fs.setSetting("view/sortAscending", sortAscending)
+    property bool showHidden: boolSetting("view/showHidden", false)
+    onShowHiddenChanged: Fs.setSetting("view/showHidden", showHidden)
+    property int sortKey: intSetting("view/sortKey", 0)
+    onSortKeyChanged: Fs.setSetting("view/sortKey", sortKey)
+    property bool sortAscending: boolSetting("view/sortAscending", true)
+    onSortAscendingChanged: Fs.setSetting("view/sortAscending", sortAscending)
+    property bool previewOpen: boolSetting("view/preview", false)
+    onPreviewOpenChanged: Fs.setSetting("view/preview", previewOpen)
+    property int previewWidth: intSetting("view/previewWidth", 320)
 
-        onPathChanged: {
+    // ------------------------------------------------------------ tabs
+
+    required property bool restoreSession
+    ListModel { id: tabsModel }
+    property int currentIndex: 0
+    property var tabItems: []
+    property var currentTab: null
+    // Everything below works on the current tab's model and view.
+    readonly property FileModel fileModel: currentTab ? currentTab.model : placeholderModel
+    readonly property Item currentView: currentTab ? currentTab.view : null
+    FileModel { id: placeholderModel }
+    property var closedTabs: []
+
+    function syncTabs() {
+        const a = []
+        for (let i = 0; i < tabRepeater.count; ++i) a.push(tabRepeater.itemAt(i))
+        tabItems = a
+        currentTab = a[Math.max(0, Math.min(currentIndex, a.length - 1))] || null
+    }
+    function focusView() {
+        Qt.callLater(() => { if (win.currentView && !pathBar.editing) win.currentView.forceActiveFocus() })
+    }
+    onCurrentIndexChanged: {
+        syncTabs()
+        if (search.open) search.dismiss()
+        focusView()
+        saveSession()
+    }
+    function openTab(path, activate) {
+        const i = Math.min(currentIndex + 1, tabsModel.count)
+        tabsModel.insert(i, { initialPath: path })
+        if (activate) currentIndex = i
+        else syncTabs()
+        saveSession()
+    }
+    function closeTab(i) {
+        if (tabsModel.count <= 1) { win.close(); return }
+        closedTabs.push({ path: tabItems[i].model.path, index: i })
+        const wasCurrent = i === currentIndex
+        tabsModel.remove(i)
+        if (currentIndex >= tabsModel.count) currentIndex = tabsModel.count - 1
+        else if (i < currentIndex) currentIndex--
+        syncTabs()
+        if (wasCurrent) focusView()
+        saveSession()
+    }
+    function reopenTab() {
+        if (!closedTabs.length) return
+        const t = closedTabs.pop()
+        const i = Math.min(t.index, tabsModel.count)
+        tabsModel.insert(i, { initialPath: t.path }) // back where it was
+        currentIndex = i
+        syncTabs()
+        saveSession()
+    }
+    function cycleTab(step) {
+        if (tabsModel.count > 1) currentIndex = (currentIndex + step + tabsModel.count) % tabsModel.count
+    }
+    function saveSession() {
+        if (!tabItems.length) return
+        Fs.setSetting("session/tabs", JSON.stringify(tabItems.map(t => t.model.path)))
+        Fs.setSetting("session/current", currentIndex)
+    }
+    function restoreTabs() {
+        let paths = []
+        if (win.restoreSession && boolSetting("session/restoreTabs", true)) {
+            try { paths = JSON.parse(String(Fs.setting("session/tabs", "[]"))) } catch (e) { paths = [] }
+            paths = paths.filter(p => typeof p === "string" && Fs.isDir(p))
+        }
+        if (!paths.length) paths = [win.startPath]
+        for (const p of paths) tabsModel.append({ initialPath: p })
+        const cur = Math.max(0, Math.min(intSetting("session/current", 0), paths.length - 1))
+        if (cur !== currentIndex) currentIndex = cur
+        syncTabs()
+        focusView()
+    }
+    Connections {
+        target: win.fileModel
+        function onPathChanged() {
             if (search.open) search.dismiss()
+            win.saveSession()
         }
-        onFolderLoaded: {
-            const v = viewLoader.item
-            if (!v) return
-            v.currentIndex = -1
-            v.keyboardNav = false
-            v.toTop()
-            if (!pathBar.editing && !search.open) v.forceActiveFocus()
-        }
-        onRevealIndex: (i) => {
-            const v = viewLoader.item
-            if (!v) return
-            v.currentIndex = i
-            Qt.callLater(() => v.positionViewAtIndex(i, GridView.Center))
-        }
-
-        Component.onCompleted: navigate(win.startPath)
     }
 
     // ------------------------------------------------------------ file actions
@@ -121,7 +186,7 @@ ApplicationWindow {
     }
     function renameSelection() {
         if (fileModel.isTrash) return
-        const v = viewLoader.item
+        const v = win.currentView
         const i = fileModel.firstSelectedIndex()
         if (v && i >= 0) v.startRename(i)
     }
@@ -182,6 +247,96 @@ ApplicationWindow {
         function onMessage(text, isError) { snackbar.show(text, false, isError) }
     }
 
+    // ------------------------------------------------------------ search
+
+    // Plain typing filters the current folder. Subfolders, contents or any filter
+    // switches to a real search (results stream in from the background).
+    property string searchScope: String(Fs.setting("search/scope", "folder"))
+    onSearchScopeChanged: { Fs.setSetting("search/scope", searchScope); searchDebounce.restart() }
+    property bool searchContents: false
+    property string searchKind: ""
+    property double searchMinSize: 0
+    property int searchDays: 0
+    onSearchContentsChanged: searchDebounce.restart()
+    onSearchKindChanged: searchDebounce.restart()
+    onSearchMinSizeChanged: searchDebounce.restart()
+    onSearchDaysChanged: searchDebounce.restart()
+    readonly property bool searchFiltered: searchContents || searchKind !== "" || searchMinSize > 0 || searchDays > 0
+    readonly property bool deepSearch: search.open && !fileModel.isTrash && (searchScope === "tree" || searchFiltered)
+
+    Timer {
+        id: searchDebounce
+        interval: 280
+        onTriggered: win.runSearch()
+    }
+    function runSearch() {
+        const q = search.text.trim()
+        if (deepSearch && (q.length > 0 || searchFiltered)) {
+            fileModel.search({
+                query: q,
+                contents: searchContents,
+                kind: searchKind,
+                minSize: searchMinSize,
+                maxAgeDays: searchDays,
+                recursive: searchScope === "tree"
+            })
+        } else if (fileModel.isSearch) {
+            fileModel.endSearch()
+        }
+    }
+    function resetSearchFilters() {
+        searchContents = false
+        searchKind = ""
+        searchMinSize = 0
+        searchDays = 0
+    }
+
+    // ------------------------------------------------------------ quick look
+
+    function openQuickLook() {
+        const v = win.currentView
+        let i = fileModel.firstSelectedIndex()
+        if (v && v.currentIndex >= 0 && fileModel.isSelected(v.currentIndex)) i = v.currentIndex
+        if (i < 0 && fileModel.count > 0) { i = 0; if (v) v.moveTo(0, null) }
+        if (i < 0) return
+        quickLook.show(fileModel.get(i).filePath, i + 1, fileModel.count)
+    }
+    function quickLookStep(dx, dy) {
+        const v = win.currentView
+        if (!v) return
+        const cur = v.currentIndex >= 0 ? v.currentIndex : fileModel.firstSelectedIndex()
+        const cols = win.viewMode === "grid" && v.columns ? v.columns : 1
+        const next = Math.max(0, Math.min(fileModel.count - 1, cur + dx + dy * cols))
+        if (next === cur) return
+        v.moveTo(next, null)
+        quickLook.show(fileModel.get(next).filePath, next + 1, fileModel.count)
+    }
+
+    // ------------------------------------------------------------ bookmarks
+
+    function toggleBookmark(path) {
+        if (Fs.isBookmarked(path)) {
+            Fs.removeBookmark(path)
+            snackbar.show("Removed “" + Fs.displayName(path) + "” from bookmarks", false, false)
+        } else if (Fs.addBookmark(path)) {
+            snackbar.show("Bookmarked “" + Fs.displayName(path) + "”", false, false)
+        }
+    }
+    function openBookmarkMenu(path, name, x, y) {
+        contextMenu.openAt(x, y, [
+            { label: "Open", icon: Icons.folderOpen, action: () => fileModel.navigate(path) },
+            { label: "Open in new tab", icon: Icons.newTab, action: () => openTab(path, false) },
+            { separator: true },
+            { label: "Rename bookmark…", icon: Icons.rename, action: () =>
+                inputDialog.ask("Rename bookmark", name, "Leave it empty to use the folder's name.", "Rename",
+                                (v) => Fs.renameBookmark(path, v)) },
+            { label: "Move up", icon: Icons.up, action: () => Fs.moveBookmark(path, -1) },
+            { label: "Move down", icon: Icons.downArrow, action: () => Fs.moveBookmark(path, 1) },
+            { separator: true },
+            { label: "Remove from bookmarks", icon: Icons.close, action: () => Fs.removeBookmark(path) }
+        ])
+    }
+
     function openContextMenu(index, x, y) {
         const p = Qt.point(x, y)
         if (fileModel.isTrash) {
@@ -213,6 +368,8 @@ ApplicationWindow {
                   action: () => pasteInto(fileModel.path) },
                 { separator: true },
                 { label: "Open in terminal", icon: Icons.terminal, action: () => FileOps.openTerminal(fileModel.path) },
+                { label: Fs.isBookmarked(fileModel.path) ? "Remove bookmark" : "Bookmark this folder",
+                  icon: Icons.bookmark, shortcut: "Ctrl+D", action: () => toggleBookmark(fileModel.path) },
                 { label: "Copy folder path", icon: Icons.link, action: () => Fs.copyText(fileModel.path) },
                 { separator: true },
                 { label: "Select all", icon: Icons.selectAll, shortcut: "Ctrl+A", action: () => fileModel.selectAll() },
@@ -220,7 +377,7 @@ ApplicationWindow {
                   action: () => win.thumbnails = !win.thumbnails },
                 { label: fileModel.showHidden ? "Hide hidden files" : "Show hidden files",
                   icon: fileModel.showHidden ? Icons.eyeOff : Icons.eye, shortcut: "Ctrl+H",
-                  action: () => fileModel.showHidden = !fileModel.showHidden },
+                  action: () => win.showHidden = !win.showHidden },
                 { separator: true },
                 { label: FileOps.canUndo ? FileOps.undoLabel : "Undo", icon: Icons.undo, shortcut: "Ctrl+Z",
                   enabled: FileOps.canUndo, action: () => FileOps.undo() }
@@ -238,9 +395,17 @@ ApplicationWindow {
                                          : single ? "Open" : "Open " + paths.length + " items",
               icon: singleDir ? Icons.folderOpen : Icons.openWith, shortcut: "Enter",
               action: () => fileModel.activateSelection() },
+            ...(fileModel.isSearch && single ? [{ label: "Open containing folder", icon: Icons.folderOpen,
+                action: () => { fileModel.navigate(it.location); fileModel.selectWhenReady([it.filePath], false) } }] : []),
+            { label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", enabled: singleDir,
+              action: () => openTab(it.filePath, false) },
             { label: "Open with…", icon: Icons.fileApp, action: () => openWithDialog.show(paths) },
+            { label: "Quick look", icon: Icons.eye, shortcut: "Space", enabled: single,
+              action: () => openQuickLook() },
             { label: "Open in terminal", icon: Icons.terminal, enabled: singleDir,
               action: () => FileOps.openTerminal(it.filePath) },
+            { label: singleDir && Fs.isBookmarked(it.filePath) ? "Remove from bookmarks" : "Add to bookmarks",
+              icon: Icons.bookmark, enabled: singleDir, action: () => toggleBookmark(it.filePath) },
             { separator: true },
             { label: "Cut", icon: Icons.cut, shortcut: "Ctrl+X", action: () => copySelection(true) },
             { label: "Copy", icon: Icons.copy, shortcut: "Ctrl+C", action: () => copySelection(false) },
@@ -261,11 +426,11 @@ ApplicationWindow {
         target: FileOps
         function onConflict(id, info) { conflictDialog.ask(id, info) }
         function onMessage(text, undoable, isError) { snackbar.show(text, undoable, isError) }
-        function onClipboardChanged() { fileModel.setCutPaths(FileOps.cutPaths) }
         // An undo makes the snackbar's own Undo stale.
         function onUndoChanged() { if (snackbar.undoable) snackbar.hide() }
         function onJobDone(id, kind, dest, created) {
             sidebar.refreshTrash()
+            if (win.fileModel.isSearch) { win.fileModel.pruneMissing(); return }
             // Select what just arrived in the folder you're looking at.
             if (kind !== "trash" && kind !== "delete" && kind !== "restore" && dest === fileModel.path && created.length)
                 fileModel.selectWhenReady(created, false)
@@ -275,7 +440,7 @@ ApplicationWindow {
         target: Apps
         function onMessage(text, isError) { snackbar.show(text, false, isError) }
     }
-    Component.onCompleted: fileModel.setCutPaths(FileOps.cutPaths)
+    Component.onCompleted: restoreTabs()
 
     // ------------------------------------------------------------ keyboard
 
@@ -283,7 +448,7 @@ ApplicationWindow {
     Timer { id: typeAheadReset; interval: 900; onTriggered: win.typeAhead = "" }
 
     function handleKey(event) {
-        const v = viewLoader.item
+        const v = win.currentView
         const ctrl = event.modifiers & Qt.ControlModifier
         const alt = event.modifiers & Qt.AltModifier
 
@@ -310,6 +475,9 @@ ApplicationWindow {
             if (handled) { event.accepted = true; return }
         }
         switch (event.key) {
+        case Qt.Key_Space:
+            if (!ctrl && !shift) { openQuickLook(); event.accepted = true; return }
+            break
         case Qt.Key_F2:
             renameSelection()
             event.accepted = true
@@ -362,7 +530,7 @@ ApplicationWindow {
 
     Shortcut { sequence: "Ctrl+L"; onActivated: pathBar.edit() }
     Shortcut { sequence: "Ctrl+F"; onActivated: search.activate() }
-    Shortcut { sequence: "Ctrl+H"; onActivated: fileModel.showHidden = !fileModel.showHidden }
+    Shortcut { sequence: "Ctrl+H"; onActivated: win.showHidden = !win.showHidden }
     Shortcut { sequences: ["F5", "Ctrl+R"]; onActivated: fileModel.refresh() }
     Shortcut { sequence: "Ctrl+1"; onActivated: win.viewMode = "grid" }
     Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: win.zoom(1) }
@@ -373,7 +541,23 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Right"; onActivated: fileModel.forward() }
     Shortcut { sequence: "Alt+Up"; onActivated: fileModel.up() }
     Shortcut { sequence: "Alt+Home"; onActivated: fileModel.navigate(Fs.homePath) }
-    Shortcut { sequences: ["Ctrl+W", "Ctrl+Q"]; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+Q"; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+W"; onActivated: win.closeTab(win.currentIndex) }
+    Shortcut { sequence: "Ctrl+T"; onActivated: win.openTab(win.fileModel.path, true) }
+    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: win.reopenTab() }
+    Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; onActivated: win.cycleTab(1) }
+    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; onActivated: win.cycleTab(-1) }
+    Shortcut { sequence: "Alt+1"; onActivated: if (tabsModel.count > 0) win.currentIndex = 0 }
+    Shortcut { sequence: "Alt+2"; onActivated: if (tabsModel.count > 1) win.currentIndex = 1 }
+    Shortcut { sequence: "Alt+3"; onActivated: if (tabsModel.count > 2) win.currentIndex = 2 }
+    Shortcut { sequence: "Alt+4"; onActivated: if (tabsModel.count > 3) win.currentIndex = 3 }
+    Shortcut { sequence: "Alt+5"; onActivated: if (tabsModel.count > 4) win.currentIndex = 4 }
+    Shortcut { sequence: "Alt+6"; onActivated: if (tabsModel.count > 5) win.currentIndex = 5 }
+    Shortcut { sequence: "Alt+7"; onActivated: if (tabsModel.count > 6) win.currentIndex = 6 }
+    Shortcut { sequence: "Alt+8"; onActivated: if (tabsModel.count > 7) win.currentIndex = 7 }
+    Shortcut { sequence: "Alt+9"; onActivated: win.currentIndex = tabsModel.count - 1 } // last, like browsers
+    Shortcut { sequence: "Ctrl+I"; onActivated: win.previewOpen = !win.previewOpen }
+    Shortcut { sequence: "Ctrl+D"; onActivated: if (!win.fileModel.isTrash) win.toggleBookmark(win.fileModel.path) }
 
     // Mouse back / forward buttons anywhere in the window.
     MouseArea {
@@ -393,6 +577,7 @@ ApplicationWindow {
         width: 236
         currentPath: fileModel.path
         onNavigateTo: (p) => fileModel.navigate(p)
+        onOpenInNewTab: (p) => win.openTab(p, false)
         onDropOn: (urls, p) => win.handleDrop(urls, p)
         onDriveClicked: (id) => win.openDrive(id)
         onDriveEject: (id) => {
@@ -400,6 +585,8 @@ ApplicationWindow {
             if (d.canEject) win.ejectDrive(id); else win.unmountDrive(id)
         }
         onDriveMenu: (id, x, y) => win.openDriveMenu(id, x, y)
+        onBookmarkMenu: (p, n, x, y) => win.openBookmarkMenu(p, n, x, y)
+        dragActive: win.currentView ? win.currentView.dragging : false
     }
 
     Rectangle {
@@ -441,15 +628,19 @@ ApplicationWindow {
                 path: fileModel.path
                 onNavigateTo: (p) => fileModel.navigate(p)
                 onDropOn: (urls, p) => win.handleDrop(urls, p)
-                onEditFinished: if (viewLoader.item) viewLoader.item.forceActiveFocus()
+                onEditFinished: if (win.currentView) win.currentView.forceActiveFocus()
             }
 
             SearchPill {
                 id: search
+                placeholder: win.deepSearch ? "Search " + Fs.displayName(win.fileModel.path) + " and subfolders"
+                                            : "Filter this folder"
+                onTextChanged: searchDebounce.restart()
+                onOpenChanged: if (!open) { win.resetSearchFilters(); if (win.fileModel.isSearch) win.fileModel.endSearch() }
                 anchors.right: tools.left
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
-                onDone: if (viewLoader.item) viewLoader.item.forceActiveFocus()
+                onDone: if (win.currentView) win.currentView.forceActiveFocus()
             }
 
             Row {
@@ -487,7 +678,13 @@ ApplicationWindow {
                     icon: fileModel.showHidden ? Icons.eye : Icons.eyeOff
                     tip: fileModel.showHidden ? "Hide hidden files (Ctrl+H)" : "Show hidden files (Ctrl+H)"
                     checked: fileModel.showHidden
-                    onClicked: fileModel.showHidden = !fileModel.showHidden
+                    onClicked: win.showHidden = !win.showHidden
+                }
+                IconButton {
+                    icon: Icons.sidePanel
+                    tip: win.previewOpen ? "Hide details (Ctrl+I)" : "Show details (Ctrl+I)"
+                    checked: win.previewOpen
+                    onClicked: win.previewOpen = !win.previewOpen
                 }
                 IconButton {
                     id: sortButton
@@ -502,17 +699,52 @@ ApplicationWindow {
                         x: sortButton.width - width
                         sortKey: fileModel.sortKey
                         ascending: fileModel.sortAscending
-                        onSortKeyPicked: (k) => fileModel.sortKey = k
-                        onAscendingPicked: (a) => fileModel.sortAscending = a
+                        onSortKeyPicked: (k) => win.sortKey = k
+                        onAscendingPicked: (a) => win.sortAscending = a
                     }
                 }
             }
         }
 
+        // ---- search options
+        SearchOptions {
+            id: searchOptions
+            anchors.top: toolbar.bottom
+            anchors.topMargin: visible ? 6 : 0
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            visible: search.open && !win.fileModel.isTrash
+            height: visible ? 40 : 0
+            scope: win.searchScope
+            contents: win.searchContents
+            kind: win.searchKind
+            minSize: win.searchMinSize
+            days: win.searchDays
+            onScopeChanged: win.searchScope = scope
+            onContentsChanged: win.searchContents = contents
+            onKindChanged: win.searchKind = kind
+            onSizeMenuRequested: (x, y) => contextMenu.openAt(x, y, [
+                { label: "Any size", action: () => win.searchMinSize = 0 },
+                { label: "Over 1 MB", action: () => win.searchMinSize = 1e6 },
+                { label: "Over 10 MB", action: () => win.searchMinSize = 1e7 },
+                { label: "Over 100 MB", action: () => win.searchMinSize = 1e8 },
+                { label: "Over 1 GB", action: () => win.searchMinSize = 1e9 }
+            ])
+            onDateMenuRequested: (x, y) => contextMenu.openAt(x, y, [
+                { label: "Any time", action: () => win.searchDays = 0 },
+                { label: "Today", action: () => win.searchDays = 1 },
+                { label: "Past week", action: () => win.searchDays = 7 },
+                { label: "Past month", action: () => win.searchDays = 30 },
+                { label: "Past year", action: () => win.searchDays = 365 }
+            ])
+        }
+
         // ---- content
         Item {
             id: content
-            anchors.top: toolbar.bottom
+            anchors.top: searchOptions.bottom
             anchors.topMargin: 8
             anchors.left: parent.left
             anchors.right: parent.right
@@ -520,109 +752,100 @@ ApplicationWindow {
             anchors.bottomMargin: 4
             clip: true
 
-            // Trash header: what this place is + Empty Trash
+            TabBar {
+                id: tabBar
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                visible: tabsModel.count > 1
+                height: visible ? 38 : 0
+                tabs: win.tabItems
+                currentIndex: win.currentIndex
+                onActivate: (i) => win.currentIndex = i
+                onCloseTab: (i) => win.closeTab(i)
+                onNewTab: win.openTab(win.fileModel.path, true)
+                onDropOn: (urls, p) => win.handleDrop(urls, p)
+            }
+
             Item {
-                id: trashBanner
-                visible: fileModel.isTrash
+                id: pages
+                anchors.top: tabBar.bottom
+                anchors.topMargin: tabBar.visible ? 6 : 0
                 anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: 12
-                anchors.rightMargin: 14
-                height: visible ? 52 : 0
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.bottomMargin: 8
-                    radius: Theme.radiusLg
-                    color: Theme.surfaceContainerLow
-                    Text {
-                        id: tIcon
-                        x: 14
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: Icons.trash
-                        font.family: Theme.iconFont
-                        font.pixelSize: 18
-                        color: Theme.red
-                    }
-                    Text {
-                        anchors.left: tIcon.right
-                        anchors.leftMargin: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "Restore items with right-click, or Ctrl+Z right after deleting"
-                        font.family: Theme.font
-                        font.pixelSize: Theme.textSm
-                        color: Theme.textVariant
-                    }
-                    M3Button {
-                        anchors.right: parent.right
-                        anchors.rightMargin: 4
-                        anchors.verticalCenter: parent.verticalCenter
-                        height: 36
-                        style: "text"
-                        textStyleColor: Theme.red
-                        icon: Icons.deleteForever
-                        text: "Empty Trash"
-                        enabled: fileModel.count > 0
-                        onClicked: win.emptyTrash()
-                    }
-                }
-            }
-
-            Loader {
-                id: viewLoader
-                anchors.left: parent.left
-                anchors.right: parent.right
+                anchors.right: previewPane.left
+                anchors.rightMargin: previewPane.width > 0 ? 6 : 0
                 anchors.bottom: parent.bottom
-                anchors.top: trashBanner.bottom
-                sourceComponent: win.viewMode === "list" ? listComp : gridComp
-                onLoaded: item.forceActiveFocus()
-            }
 
-            Component {
-                id: gridComp
-                FileGridView {
-                    fm: fileModel
-                    iconSize: win.iconSize
-                    thumbnails: win.thumbnails
-                    onZoomRequested: (st) => win.zoom(st)
-                    onKeyFallback: (e) => win.handleKey(e)
-                    onBackgroundClicked: fileModel.clearSelection()
-                    onContextMenuRequested: (i, x, y) => win.openContextMenu(i, x, y)
-                    onRenameError: (msg) => snackbar.show(msg, false, true)
-                    onDropRequested: (urls, dest) => win.handleDrop(urls, dest)
-                }
-            }
-            Component {
-                id: listComp
-                FileListView {
-                    fm: fileModel
-                    thumbnails: win.thumbnails
-                    onZoomRequested: (st) => win.zoom(st)
-                    onKeyFallback: (e) => win.handleKey(e)
-                    onBackgroundClicked: fileModel.clearSelection()
-                    onContextMenuRequested: (i, x, y) => win.openContextMenu(i, x, y)
-                    onRenameError: (msg) => snackbar.show(msg, false, true)
-                    onDropRequested: (urls, dest) => win.handleDrop(urls, dest)
+                Repeater {
+                    id: tabRepeater
+                    model: tabsModel
+                    delegate: TabPage {
+                        required initialPath
+                        required property int index
+                        anchors.fill: parent
+                        current: index === win.currentIndex
+                        viewMode: win.viewMode
+                        iconSize: win.iconSize
+                        thumbnails: win.thumbnails
+                        showHidden: win.showHidden
+                        sortKey: win.sortKey
+                        sortAscending: win.sortAscending
+                        filter: current && !win.deepSearch ? search.text : ""
+                        holdFocus: pathBar.editing || search.open
+                        onKeyFallback: (e) => win.handleKey(e)
+                        onContextMenu: (i, x, y) => win.openContextMenu(i, x, y)
+                        onRenameError: (msg) => snackbar.show(msg, false, true)
+                        onDropRequested: (urls, dest) => win.handleDrop(urls, dest)
+                        onZoomRequested: (st) => win.zoom(st)
+                        onOpenInNewTab: (p) => win.openTab(p, false)
+                        onEmptyTrashRequested: win.emptyTrash()
+                        onSortEdited: (k, a) => { win.sortKey = k; win.sortAscending = a }
+                    }
                 }
             }
 
-            EmptyState {
-                anchors.centerIn: parent
-                anchors.verticalCenterOffset: -30
-                visible: !fileModel.loading && fileModel.count === 0
-                glyph: fileModel.error.length ? Icons.locked
-                     : fileModel.isTrash && !fileModel.filter.length ? Icons.trash
-                     : fileModel.filter.length ? Icons.noResults
-                     : Icons.emptyFolder
-                accent: fileModel.error.length ? Theme.red : Theme.blue
-                title: fileModel.error.length ? "Can't open this folder"
-                     : fileModel.filter.length ? "No matches"
-                     : fileModel.isTrash ? "The Trash is empty"
-                     : fileModel.totalCount > 0 ? "Only hidden files here"
-                     : "This folder is empty"
-                subtitle: fileModel.error.length ? fileModel.error
-                        : fileModel.filter.length ? "Nothing here matches “" + fileModel.filter + "”"
-                        : fileModel.totalCount > 0 ? "Press Ctrl+H to show them"
-                        : ""
+            PreviewPane {
+                id: previewPane
+                anchors.top: tabBar.bottom
+                anchors.topMargin: tabBar.visible ? 6 : 0
+                anchors.right: parent.right
+                anchors.rightMargin: width > 0 ? 8 : 0
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 4
+                width: win.previewOpen ? win.previewWidth : 0
+                visible: width > 1
+                Behavior on width {
+                    enabled: !resizer.pressed
+                    NumberAnimation {
+                        duration: Theme.durSpatial
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Theme.curveSpatial
+                    }
+                }
+                fm: win.previewOpen ? win.fileModel : null
+                onOpenRequested: win.fileModel.activateSelection()
+                onOpenWithRequested: (paths) => openWithDialog.show(paths)
+                onOpenInNewTab: (p) => win.openTab(p, false)
+                onNavigateTo: (p) => win.fileModel.navigate(p)
+
+                // Drag the left edge to resize.
+                MouseArea {
+                    id: resizer
+                    x: -6
+                    width: 10
+                    height: parent.height
+                    cursorShape: Qt.SplitHCursor
+                    property real startX: 0
+                    property int startW: 0
+                    onPressed: (m) => { startX = mapToItem(null, m.x, 0).x; startW = win.previewWidth }
+                    onPositionChanged: (m) => {
+                        if (!pressed) return
+                        const dx = startX - mapToItem(null, m.x, 0).x
+                        win.previewWidth = Math.max(240, Math.min(600, startW + dx))
+                    }
+                    onReleased: Fs.setSetting("view/previewWidth", win.previewWidth)
+                }
             }
         }
 
@@ -638,11 +861,13 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.margins: 14
+            anchors.rightMargin: 14 + (previewPane.width > 0 ? previewPane.width + 8 : 0)
         }
 
         Snackbar {
             id: snackbar
             anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenterOffset: -previewPane.width / 2
             anchors.bottom: parent.bottom
             // Sit above the progress cards when any are showing.
             anchors.bottomMargin: jobsPanel.height > 0 ? jobsPanel.height + 22 : 14
@@ -657,24 +882,35 @@ ApplicationWindow {
         }
     }
 
+    QuickLook {
+        id: quickLook
+        onStep: (dx, dy) => win.quickLookStep(dx, dy)
+        onOpenRequested: win.fileModel.activateSelection()
+        onOpenWithRequested: (p) => openWithDialog.show([p])
+        onClosed: win.focusView()
+    }
+    InputDialog {
+        id: inputDialog
+        onClosed: win.focusView()
+    }
     PasswordDialog {
         id: passwordDialog
         onAccepted: (id, pass) => { win.pendingDriveOpen = id; Drives.unlock(id, pass) }
     }
     OpenWithDialog {
         id: openWithDialog
-        onClosed: if (viewLoader.item) viewLoader.item.forceActiveFocus()
+        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
     }
     ContextMenu {
         id: contextMenu
-        onClosed: if (viewLoader.item && !viewLoader.item.renamingPath) viewLoader.item.forceActiveFocus()
+        onClosed: if (win.currentView && !win.currentView.renamingPath) win.currentView.forceActiveFocus()
     }
     ConflictDialog {
         id: conflictDialog
-        onClosed: if (viewLoader.item) viewLoader.item.forceActiveFocus()
+        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
     }
     ConfirmDialog {
         id: confirmDialog
-        onClosed: if (viewLoader.item) viewLoader.item.forceActiveFocus()
+        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
     }
 }

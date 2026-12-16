@@ -11,6 +11,57 @@ ListView {
     signal backgroundClicked
     signal zoomRequested(int steps)
     signal dropRequested(var urls, string dest)
+    signal openInNewTab(string path)
+
+    // ---- selection box (drag on empty space)
+    property bool banding: false
+    property bool bandAdditive: false
+    property point bandStart: Qt.point(0, 0)  // content coordinates
+    property point bandEnd: Qt.point(0, 0)
+    property point bandViewPt: Qt.point(0, 0) // pointer, view coordinates
+    function updateBand() {
+        const p = view.mapToItem(view.contentItem, bandViewPt.x, bandViewPt.y)
+        bandEnd = p
+        fm.bandSelect(0, 0, rowsInBand(Math.min(bandStart.x, p.x), Math.min(bandStart.y, p.y),
+                                       Math.max(bandStart.x, p.x), Math.max(bandStart.y, p.y)))
+    }
+    Rectangle {
+        parent: view.contentItem
+        z: 20
+        visible: view.banding
+        x: Math.min(view.bandStart.x, view.bandEnd.x)
+        y: Math.min(view.bandStart.y, view.bandEnd.y)
+        width: Math.abs(view.bandEnd.x - view.bandStart.x)
+        height: Math.abs(view.bandEnd.y - view.bandStart.y)
+        radius: Math.min(12, width / 2, height / 2)
+        color: Theme.alpha(Theme.primary, 0.14)
+        border.width: 1.5
+        border.color: Theme.alpha(Theme.primary, 0.8)
+    }
+    // Keep extending the box while the pointer sits near the top or bottom edge.
+    Timer {
+        interval: 16
+        repeat: true
+        running: view.banding
+        onTriggered: {
+            const edge = 48, vy = view.bandViewPt.y
+            let d = 0
+            if (vy < edge) d = -(edge - vy) * 0.6
+            else if (vy > view.height - edge) d = (vy - (view.height - edge)) * 0.6
+            if (d === 0) return
+            const minY = view.originY - view.topMargin
+            const maxY = Math.max(minY, view.originY + view.contentHeight + view.bottomMargin - view.height)
+            view.contentY = Math.max(minY, Math.min(maxY, view.contentY + d))
+            view.updateBand()
+        }
+    }
+    function rowsInBand(x0, y0, x1, y1) {
+        const out = []
+        const r0 = Math.max(0, Math.floor((y0 - originY) / rowHeight))
+        const r1 = Math.min(count - 1, Math.floor((y1 - originY) / rowHeight))
+        for (let r = r0; r <= r1; ++r) out.push(r)
+        return out
+    }
 
     // ---- drag and drop
     property bool dragging: false   // a drag that started in this view is in progress
@@ -118,8 +169,10 @@ ListView {
         renamingPath = ""
         if (commit) {
             const err = FileOps.rename(path, newName)
+            const np = Fs.parent(path) + (Fs.parent(path) === "/" ? "" : "/") + newName
             if (err) view.renameError(err)
-            else fm.selectWhenReady([Fs.parent(path) + (Fs.parent(path) === "/" ? "" : "/") + newName], false)
+            else if (fm.isSearch) fm.renamedInPlace(path, np)
+            else fm.selectWhenReady([np], false)
         }
         forceActiveFocus()
     }
@@ -154,7 +207,7 @@ ListView {
 
     readonly property int colSize: 96
     readonly property int colDate: width > 620 ? 160 : 0
-    readonly property int colType: width > 820 ? (fm.isTrash ? 220 : 130) : 0
+    readonly property int colType: width > 820 ? (fm.isTrash || fm.isSearch ? 220 : 130) : 0
     readonly property int rowHeight: 44
 
     clip: true
@@ -288,7 +341,7 @@ ListView {
             HeaderCell { label: "Name"; key: 0; width: parent.width - view.colSize - view.colDate - view.colType }
             HeaderCell { label: "Size"; key: 1; width: view.colSize; align: Text.AlignRight }
             HeaderCell { label: view.fm.isTrash ? "Deleted" : "Modified"; key: 2; width: view.colDate; visible: width > 0 }
-            HeaderCell { label: view.fm.isTrash ? "Original location" : "Type"; key: 3; width: view.colType; visible: width > 0 }
+            HeaderCell { label: view.fm.isTrash ? "Original location" : view.fm.isSearch ? "Folder" : "Type"; key: 3; width: view.colType; visible: width > 0 }
         }
         Rectangle {
             anchors.bottom: parent.bottom
@@ -299,6 +352,8 @@ ListView {
     }
 
     MouseArea {
+        // Inside the scrolling content, under the items: blank space + selection box.
+        parent: view.contentItem
         z: -1
         width: view.width
         height: Math.max(view.height, view.contentHeight + view.topMargin + view.bottomMargin)
@@ -306,14 +361,68 @@ ListView {
         x: -view.leftMargin
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         preventStealing: true
-        onPressed: view.forceActiveFocus()
+        property point pressPt: Qt.point(0, 0)
+        property bool suppressClick: false
+        onPressed: (m) => {
+            view.forceActiveFocus()
+            pressPt = Qt.point(m.x, m.y)
+            if (m.button === Qt.LeftButton) {
+                view.bandStart = mapToItem(view.contentItem, m.x, m.y)
+                view.bandEnd = view.bandStart
+                view.bandAdditive = (m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+            }
+        }
+        onPositionChanged: (m) => {
+            if (!(pressedButtons & Qt.LeftButton)) return
+            if (!view.banding && Math.hypot(m.x - pressPt.x, m.y - pressPt.y) > 6) {
+                view.banding = true
+                view.keyboardNav = false
+                view.fm.beginBandSelect(view.bandAdditive)
+            }
+            if (view.banding) {
+                view.bandViewPt = mapToItem(view, m.x, m.y)
+                view.updateBand()
+            }
+        }
+        onReleased: {
+            if (view.banding) {
+                view.banding = false
+                suppressClick = true
+            }
+        }
+        function rowAt(m) {
+            const p = mapToItem(view.contentItem, m.x, m.y)
+            const r = Math.floor((p.y - view.originY) / view.rowHeight)
+            return r >= 0 && r < view.count ? r : -1
+        }
         onClicked: (m) => {
+            if (suppressClick) { suppressClick = false; return }
+            const r = rowAt(m)
+            if (r >= 0) {
+                // A click in the size/date/type columns still picks that row.
+                view.currentIndex = r
+                view.keyboardNav = false
+                if (m.button === Qt.RightButton) {
+                    if (!view.fm.isSelected(r)) view.fm.select(r, FileModel.Replace)
+                    const p = mapToItem(null, m.x, m.y)
+                    view.contextMenuRequested(r, p.x, p.y)
+                    return
+                }
+                const ctrl = m.modifiers & Qt.ControlModifier, shift = m.modifiers & Qt.ShiftModifier
+                view.fm.select(r, shift ? (ctrl ? FileModel.RangeAdd : FileModel.Range)
+                                        : ctrl ? FileModel.Toggle : FileModel.Replace)
+                return
+            }
             if (m.button === Qt.RightButton) {
                 const p = mapToItem(null, m.x, m.y)
                 view.contextMenuRequested(-1, p.x, p.y)
-            } else {
+            } else if (!(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
                 view.backgroundClicked()
             }
+        }
+        onDoubleClicked: (m) => {
+            const r = rowAt(m)
+            if (r >= 0 && m.button === Qt.LeftButton) view.fm.activate(r)
         }
     }
 
@@ -373,6 +482,7 @@ ListView {
         required property double modified
         required property int childCount
         required property string originalPath
+        required property string location
 
         readonly property string kind: Icons.kindOf(isDir, special, suffix, isExec, name)
         readonly property bool isCurrent: view.keyboardNav && view.activeFocus && view.currentIndex === index
@@ -511,7 +621,10 @@ ListView {
                 anchors.verticalCenter: parent.verticalCenter
                 leftPadding: 12
                 text: view.fm.isTrash ? Fs.prettyPath(Fs.parent(row.originalPath))
-                                      : Icons.kindLabel(row.kind, row.suffix)
+                    : view.fm.isSearch ? (row.location === view.fm.path ? "Here"
+                                          : row.location.startsWith(view.fm.path + "/") ? row.location.substring(view.fm.path.length + 1)
+                                          : Fs.prettyPath(row.location))
+                    : Icons.kindLabel(row.kind, row.suffix)
                 elide: Text.ElideRight
                 font.family: Theme.font
                 font.pixelSize: Theme.textSm
@@ -521,11 +634,16 @@ ListView {
 
         MouseArea {
             id: mouse
-            anchors.fill: parent
+            // The name column is the item; the other columns act as background
+            // (click still selects the row, drag draws a selection box).
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: parent.width - view.colSize - view.colDate - view.colType
             enabled: !row.renaming
             hoverEnabled: true
             preventStealing: true
-            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
             drag.target: row.renaming ? null : view.dragProxyItem
             // Start the system drag once the pointer moves past the drag threshold.
             drag.onActiveChanged: if (drag.active) Qt.callLater(view.startDrag)
@@ -541,6 +659,10 @@ ListView {
                 view.prepareDrag(view.dragProxyItem, row.kind)
             }
             onClicked: (m) => {
+                if (m.button === Qt.MiddleButton) {
+                    if (row.isDir) view.openInNewTab(row.filePath)
+                    return
+                }
                 view.keyboardNav = false
                 view.currentIndex = row.index
                 if (m.button === Qt.RightButton) {

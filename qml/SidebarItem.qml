@@ -14,10 +14,14 @@ Item {
     signal clicked
     signal filesDropped(var urls)
     signal menuRequested(real x, real y)
+    signal middleClicked
     signal ejectClicked
     property bool ejectable: false // shows an eject button
     property bool busy: false       // mounting / unmounting
     property bool dimmed: false     // e.g. a drive that isn't mounted
+    // Set to an item to make this row draggable (bookmark reordering).
+    property Item dragTarget: null
+    readonly property bool dragging: mouse.drag.active
     property bool acceptsDrops: true
     readonly property bool dropTarget: drop.containsDrag
 
@@ -156,9 +160,14 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        drag.target: root.dragTarget
+        drag.axis: Drag.YAxis
+        drag.threshold: 8
         onClicked: (m) => {
-            if (m.button === Qt.RightButton) {
+            if (m.button === Qt.MiddleButton) {
+                root.middleClicked()
+            } else if (m.button === Qt.RightButton) {
                 const p = mapToItem(null, m.x, m.y)
                 root.menuRequested(p.x, p.y)
             } else {

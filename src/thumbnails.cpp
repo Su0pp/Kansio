@@ -122,7 +122,9 @@ QImage runThumbnailer(const Thumbnailer &t, const QString &path, int size)
         a = r;
     }
     QProcess p;
-    p.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    // Thumbnailers complain loudly about broken files; that's what the fail cache is for.
+    p.setStandardErrorFile(QProcess::nullDevice());
+    p.setStandardOutputFile(QProcess::nullDevice());
     p.start(args.takeFirst(), args);
     if (!p.waitForFinished(15000)) {
         p.kill();

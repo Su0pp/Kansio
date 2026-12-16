@@ -23,6 +23,8 @@ int main(int argc, char *argv[])
 
     QString start = QDir::homePath();
     const QStringList args = app.arguments();
+    // Restore last session's tabs only when started without a folder argument.
+    const bool restore = args.size() <= 1;
     if (args.size() > 1) {
         const QString p = FsHelper::normalizePath(args.at(1));
         if (FsHelper::isTrashPath(p) || QFileInfo(p).isDir())
@@ -37,7 +39,8 @@ int main(int argc, char *argv[])
     engine.addImageProvider(QStringLiteral("dragicon"), new DragIconProvider);
     engine.addImageProvider(QStringLiteral("appicon"), new AppIconProvider);
     AppIconProvider::setupIconTheme();
-    engine.setInitialProperties({{QStringLiteral("startPath"), start}});
+    engine.setInitialProperties({{QStringLiteral("startPath"), start},
+                                 {QStringLiteral("restoreSession"), restore}});
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Kansio/Main.qml")));
