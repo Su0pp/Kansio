@@ -12,7 +12,10 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBARCHIVE REQUIRED IMPORTED_TARGET libarchive)
 # Phones (MTP / iPhone), cameras and network shares come from GVfs through GIO. Optional:
 # without it only UDisks2 drives are listed.
-pkg_check_modules(GIO IMPORTED_TARGET gio-2.0)
+option(KANSIO_WITH_GIO "List phones, cameras and network shares through GVfs (needs gio-2.0)" ON)
+if(KANSIO_WITH_GIO)
+    pkg_check_modules(GIO IMPORTED_TARGET gio-2.0)
+endif()
 
 qt_add_executable(kansio
     src/main.cpp
@@ -89,6 +92,7 @@ target_include_directories(kansio PRIVATE src)
 
 target_link_libraries(kansio PRIVATE
     Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent Qt6::DBus PkgConfig::LIBARCHIVE)
+target_compile_definitions(kansio PRIVATE KANSIO_VERSION="${PROJECT_VERSION}")
 if(GIO_FOUND)
     target_link_libraries(kansio PRIVATE PkgConfig::GIO)
     target_compile_definitions(kansio PRIVATE KANSIO_HAVE_GIO)

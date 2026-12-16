@@ -1,366 +1,270 @@
 # Kansio
 
-A Linux file manager in the Tokyo Night + Material 3 Expressive style. C++ / Qt 6 / QML.
+[![Build](https://github.com/Su0pp/Kansio/actions/workflows/build.yml/badge.svg)](https://github.com/Su0pp/Kansio/actions/workflows/build.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
-## Build (Arch)
+A fast, good-looking file manager for Linux, styled in Tokyo Night with Material 3 Expressive
+shapes and motion. Written in C++ with Qt 6 and QML.
+
+*Kansio* is Finnish for "folder".
+
+![Kansio](docs/main.png)
+
+## Features
+
+### Browsing
+- Grid and list views with zoomable icons (48–256 px), sortable list columns, natural number order
+- Tabs with their own history, selection and scroll position, restored on the next start
+- Split view: two folders side by side per tab, with copy / move to the other side
+- Breadcrumb path bar you can also type into (`~` works), type-ahead to jump to a name
+- Sidebar with places, GTK bookmarks (shared with other apps, drag to reorder) and drives
+- Selection box, Ctrl/Shift-click, select all; live updates when files change on disk
+- Spring-loaded folders, back / forward / up with history and mouse side buttons
+
+### Files
+- Copy, cut, paste and drag and drop, interoperable with Nautilus, Dolphin, Thunar, browsers
+  and chat apps
+- Background jobs with progress and cancel; cancelling never leaves half-written files
+- "Already exists" dialog: replace, merge folders, keep both or skip, optionally for all
+- Trash that follows the freedesktop.org spec (per-drive trash folders, restore, empty)
+- Inline and batch rename (find & replace with regex, numbering, change case) with a live preview
+- New file (with `~/Templates` support) and new folder
+- Undo for copy, move, trash, rename, new file and new folder
+- Archives: extract (zip, tar.*, 7z, rar, iso and more, password protected included) and
+  compress (zip with optional AES-256 password, tar.zst, tar.gz, tar.xz, 7z). Archives that try
+  to write outside their folder are contained
+
+### Previews
+- Thumbnails shared with other file managers through the freedesktop.org thumbnail cache
+- Built in: images, album art (mp3, flac, opus, ogg, m4a, wav, aiff), LibreOffice and MS Office
+  documents, EPUB covers, comic books, fonts, Windows program icons, `.desktop` launchers,
+  Krita, OpenRaster, 3MF and Blender files
+- Anything your system's thumbnailers support (videos, PDFs and more)
+- Details pane: big preview, text preview, folder sizes, permissions, and audio/video details
+  (codecs, resolution, frame rate, sample rate, tags) via `ffprobe`
+- Quick Look (Space): a large preview you can step through with the arrow keys
+
+### Search
+- Instant filtering of the current folder
+- Full search through subfolders and inside text files, by type, size and date, with results
+  streaming in
+
+### Devices and network
+- USB drives, SD cards, other partitions and LUKS-encrypted drives through UDisks2: mount,
+  unlock, safely remove
+- Android phones (MTP), iPhones and iPads, cameras, and network shares (SMB, SFTP, FTP, WebDAV)
+  through GVfs
+- Lighter behaviour on phones and network shares, so they stay responsive
+
+### Desktop integration
+- Default apps from `mimeapps.list`, "Open with" chooser with search and "always use"
+- System file picker for other apps through xdg-desktop-portal (open, save, choose folder,
+  file type filters), with the full Kansio interface. See [File picker](#file-picker)
+- Colours that follow your wallpaper (from shell-new or hyprpaper), or the fixed Tokyo Night
+  palette
+- Open in terminal, open containing folder, copy path
+
+| | |
+|---|---|
+| ![Split view](docs/split.png) | ![Details pane](docs/details.png) |
+| Split view with the details pane | Audio and video details |
+
+![Quick Look](docs/quicklook.png)
+
+## Dependencies
+
+### Build
+
+| | Arch | Debian / Ubuntu | Fedora |
+|---|---|---|---|
+| Qt 6.4 or newer (Base, Declarative) | `qt6-base qt6-declarative` | `qt6-base-dev qt6-declarative-dev` | `qt6-qtbase-devel qt6-qtdeclarative-devel` |
+| libarchive | `libarchive` | `libarchive-dev` | `libarchive-devel` |
+| GLib / GIO (optional, for phones and network shares) | `glib2` | `libglib2.0-dev` | `glib2-devel` |
+| CMake 3.21+, a C++20 compiler, pkg-config | `cmake base-devel` | `cmake build-essential pkg-config` | `cmake gcc-c++ pkgconf` |
+
+GVfs support can be switched off with `-DKANSIO_WITH_GIO=OFF`.
+
+### Fonts
+
+- **JetBrainsMono Nerd Font** (required, for icons): `ttf-jetbrains-mono-nerd` on Arch
+- **Google Sans** for text (`ttf-google-sans` in the AUR); falls back to your default font if it
+  isn't installed
+
+Both are set in `qml/Theme.qml`.
+
+### Optional at runtime
+
+| Package (Arch names) | Adds |
+|---|---|
+| `udisks2` and a polkit agent (e.g. `hyprpolkitagent`) | Mounting, unlocking and ejecting drives |
+| `gvfs`, `gvfs-mtp`, `gvfs-afc`, `gvfs-gphoto2`, `gvfs-smb` | Android phones, iPhones, cameras, Windows shares |
+| `ffmpeg` | Audio and video details, video thumbnails |
+| `ffmpegthumbnailer`, `poppler` | Faster video thumbnails, PDF thumbnails |
+| `qt6-imageformats`, `kimageformats` | WebP, AVIF, HEIC, JXL and more |
+| `qt6-svg` | SVG images and icons |
+| `xdg-desktop-portal` | Using Kansio as the system file picker |
+
+## Installing
+
+### Arch Linux (AUR)
 
 ```sh
-sudo pacman -S --needed qt6-base qt6-declarative libarchive cmake
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+yay -S kansio-git      # or paru, or any AUR helper
+```
+
+The package lives in [`packaging/aur`](packaging/aur).
+
+### From source
+
+```sh
+git clone https://github.com/Su0pp/Kansio.git
+cd Kansio
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build -j
 ./build/kansio            # or: ./build/kansio ~/Downloads
 ```
 
-Install system-wide (optional): `sudo cmake --install build`
+Then install system-wide:
 
-Fonts: Google Sans (text) and JetBrainsMono Nerd Font (icons), both set in `qml/Theme.qml`.
+```sh
+sudo cmake --install build
+```
 
-Hyprland window rules match `class:^(kansio)$`.
+This installs the `kansio` binary, the desktop entry, the app icon, and the file picker files
+(the xdg-desktop-portal backend description, a D-Bus service and a systemd user service).
+Use the `/usr` prefix shown above: xdg-desktop-portal and D-Bus look for their files under
+`/usr/share`.
 
-## Stage 1 — browsing
+To update later, pull and run `cmake --build build -j && sudo cmake --install build` again.
 
-- Grid and list views (Ctrl+1 / Ctrl+2), list columns sortable by clicking the header
-- Sidebar: XDG places, GTK bookmarks (`~/.config/gtk-3.0/bookmarks`, shared with other apps), drives with usage bars
-- Breadcrumb path bar; click it or press Ctrl+L to type a path (`~` works)
-- Filter the current folder (Ctrl+F), type-ahead jump by just typing
-- Sort by name / size / modified / type, folders first, natural number order
-- Hidden files toggle (Ctrl+H), dimmed when shown
-- Live updates when files change on disk, without losing scroll position
-- Selection: click, Ctrl+click, Shift+click, Ctrl+A, Shift+arrows
-- Back / forward / up with history, mouse back/forward buttons
-- Going up selects the folder you came from
-- View mode, sort, hidden toggle and window size are remembered (`~/.config/kansio/kansio.conf`)
+## File picker
 
-## Stage 2 — file operations
+Kansio can replace the open / save dialogs of other apps (Flatpaks, Firefox, and GTK and Qt apps
+set up to use the portal).
 
-- Cut / copy / paste, sharing the clipboard with Nautilus, Dolphin and Thunar
-- Cut items are dimmed until pasted
-- Copy and move run in the background with a progress card (cancel any time;
-  cancelling never leaves half-written files)
-- Moves within a drive are instant; across drives they copy, then remove the originals
-- "Already exists" dialog: Replace / Merge (folders) / Keep both / Skip, with "do this for every conflict"
-- Pasting into the same folder makes "name (copy).ext"
-- Move to Trash following the freedesktop.org spec (shared with other file managers,
-  uses the drive's own `.Trash-$UID` on other drives)
-- Delete permanently with confirmation
-- Inline rename (selects the name without the extension; validates as you type)
-- New folder, opened straight into rename
-- Undo (Ctrl+Z) for copy, move, trash, rename and new folder
-- Right-click menus for items and empty space, Open in terminal (`$TERMINAL`, or the first of
-  kitty, foot, alacritty, wezterm, ghostty, konsole, gnome-terminal, xterm)
-- Faster, smoother wheel scrolling. Speed is `speed` under `[scroll]` in
-  `~/.config/kansio/kansio.conf` (default 1.5)
-
-## Stage 3 — thumbnails, trash, zoom
-
-- Thumbnails for images (Qt decoders; WebP/AVIF/HEIC need `qt6-imageformats` / `kimageformats`)
-  and anything a system thumbnailer handles: install `ffmpegthumbnailer` for videos,
-  `papers`/`evince` for PDFs and ebooks, `gnome-font-viewer` for fonts
-- Album art for songs, read straight from the file: mp3 (ID3v2.2/2.3/2.4), flac, opus,
-  ogg vorbis, m4a/aac/alac, wav and aiff (ID3 chunks). Songs without embedded art use
-  cover.jpg / folder.jpg / front.png ... from the same folder
-- Uses the shared freedesktop.org cache in `~/.cache/thumbnails` (normal/large/x-large),
-  so thumbnails made by Nautilus/Thunar/Dolphin are reused and vice versa
-- Files that can't be thumbnailed are remembered in `~/.cache/thumbnails/fail/kansio`
-- Icon size: Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0 (48 to 256 px)
-- Thumbnails can be turned off from the empty-space right-click menu
-- Trash page in the sidebar (with item count): every trash on every drive in one list,
-  with original location and deletion date; Restore, Delete permanently, Empty Trash
-
-If wheel scrolling still feels off, run `KANSIO_DEBUG_WHEEL=1 ./build/kansio` and scroll:
-it prints what your mouse sends.
-
-## Stage 4 — drag and drop
-
-- Drag files out to other apps (browsers, chat apps, other file managers) as `text/uri-list`
-- Drop onto folders, empty space, sidebar places/bookmarks/drives, path bar crumbs, or Trash
-- Same drive: move. Different drive: copy. Hold Ctrl to copy, Shift to move,
-  Ctrl+Shift to create links (all undoable)
-- Hold a drag over a folder for a moment to open it (spring-loaded folders)
-- Dragging near the top or bottom edge scrolls
-- Drag icon: stacked card with the thumbnail or file-type glyph and an item count
-
-## Stage 5 — Open with, drives
-
-- Right-click → "Open with <default app>" and "Open with…": apps for the file's type first,
-  then every installed app, with search and app icons from your icon theme
-  (from `~/.config/gtk-3.0/settings.ini` / `kdeglobals` when Qt has none set)
-- "Always use for <type>" writes `~/.config/mimeapps.list`, so `xdg-open` and other apps follow it
-- Apps are read from the standard `.desktop` locations (Flatpak exports included via
-  `XDG_DATA_DIRS`); terminal apps open in your terminal
-- Drives via UDisks2: USB sticks, SD cards, other partitions and encrypted (LUKS) drives,
-  mounted or not, with proper names and sizes. Click to mount and open; eject button
-  safely removes (unmounts everything on the drive, locks it, powers it off)
-- Passphrase prompt for encrypted drives; clear errors when a drive is busy
-- Needs `udisks2` running (it is on most systems) and a polkit agent such as
-  `hyprpolkitagent` for anything that asks for a password. Without UDisks2 the
-  sidebar falls back to listing mounted drives
-
-## Stage 6 — tabs, details pane
-
-- Tabs: each keeps its own folder, history, selection and scroll position; the tab bar
-  appears once you have two. Middle-click a folder (or a sidebar place) to open it in a
-  background tab; drop files on a tab to move/copy them there, or hover to switch to it
-- Tabs are restored on the next launch (unless you start Kansio with a folder argument)
-- Details pane (Ctrl+I or the toolbar button, drag its edge to resize): big preview with
-  thumbnails, the start of text files, folder sizes counted in the background, dimensions,
-  dates, owner and permissions, link targets, trash origin, free space; a summary for
-  multiple items, and the current folder when nothing is selected
-
-### 6.1
-- Scroll the tab bar with the mouse wheel; the current tab always slides into view
-- Details pane: audio and video details via `ffprobe` (part of `ffmpeg`): duration,
-  container, codecs and profiles, frame size and rate, colour depth / HDR, sample rate,
-  channels, bit depth, bitrates, track language, extra audio/subtitle tracks, and song
-  tags (title, artist, album, track, year, genre)
-- Text preview scrolls (up to 256 kB / 5000 lines) and is shown for any text file,
-  including configs and scripts without a known extension
-
-## Stage 7 — selection box, bookmarks, Quick Look
-
-- Drag on empty space to draw a selection box (Ctrl/Shift adds to the selection);
-  it scrolls when you reach the edge. In grid view the blank space beside an icon is
-  "empty"; in list view, dragging from the size/date/type columns draws the box
-  (a plain click there still selects the row)
-- Bookmarks: "Add to bookmarks" on folders, "Bookmark this folder" / Ctrl+D, drag folders
-  onto the sidebar's "Drop to bookmark" zone or the BOOKMARKS label; right-click a
-  bookmark to rename, reorder or remove it. Uses the GTK bookmarks file, so file pickers
-  and other file managers see the same list (network bookmarks are left untouched)
-- Quick Look (Space): large preview of the selection: full-resolution images, the
-  biggest thumbnail for videos/PDFs/songs with their media details alongside, and
-  scrollable text. Arrow keys step through files, Enter opens, Space/Esc closes
-
-### 7.1
-- Drag bookmarks up and down in the sidebar to reorder them
-
-## Stage 8 — search
-
-- Ctrl+F opens search with a row of options. "This folder" with nothing else set filters
-  the current folder as you type (as before). "Subfolders", "File contents", a type
-  (Folders, Images, Audio, Video, Documents, Archives, Code), a minimum size or a date
-  range turns it into a real search that streams results in from the background
-- Several words must all appear in the name; `*` and `?` work as wildcards (`*.jpg`)
-- File contents searches text files (binary files are skipped) and shows the matching
-  line in the details pane
-- List view gets a Folder column; right-click → "Open containing folder"
-- Results stay usable: open, rename, copy, trash, Quick Look; F5 reruns the search;
-  Esc or closing the search goes back to the folder. Up to 5000 results are shown
-
-### 8.1
-- Button left of the back arrow shows / hides the sidebar (F9). It and the back / forward / up
-  arrows stay in the same spot whether the sidebar is open or not
-
-## Stage 9 — archives, batch rename
-
-- Right-click archives (zip, tar.*, 7z, rar, iso, …) → "Extract here" or "Extract to folder".
-  An archive with one top-level item extracts straight next to it; anything else goes into
-  a folder named after the archive, so nothing spills out. If that name is already taken you
-  get the same question as when copying: Merge into it (files in both are asked about one by
-  one, with "do this for every conflict"), Keep both (a " (2)" name) or Skip
-- Password-protected archives ask for the password (and ask again if it's wrong)
-- Entries that try to escape the folder (`../` or absolute paths) are kept inside or skipped
-- Right-click → "Compress…": zip, tar.zst, tar.gz, tar.xz or 7z; zip can be password
-  protected (AES-256). Runs as a job with progress and Cancel, like copies
-- Select several items and press F2 (or "Rename N items…"): find & replace (match case,
-  regex, include extension), numbering (`#` = number, `###` pads to 001, `*` = old name,
-  start number) or change case. Live preview flags clashes; Ctrl+Z undoes the whole batch
-
-## Stage 10 — split view
-
-- F3 (or the toolbar button) splits the current tab into two folders side by side; the new side
-  starts on the same folder. Each tab has its own split
-- The side you last clicked is active (highlighted header): the path bar, toolbar, search,
-  details pane and shortcuts act on it. F6 switches sides
-- Shift+F5 / Shift+F6, or right-click → "Copy / Move to other side", copies or moves the selection
-  to the other folder; what arrives gets selected there. Dragging between sides works too
-- Right-click empty space: "Show on other side", "Swap sides", "Close split view"
-- F3 again closes the side you're not using. Splits are remembered with the session
-
-## Stage 11 — wallpaper colours (shell-new)
-
-- Kansio's colours follow the wallpaper shell-new set on the monitor its window is on, and
-  change live (a short fade) when you pick another wallpaper in shell-new's switcher
-- One colour is picked from the wallpaper (the most vivid hue that covers a fair part of it).
-  Accents and surfaces are turned to that hue, keeping Tokyo Night's lightness, so text
-  contrast stays the same; red, green, yellow and the other meaning colours only lean
-  towards it. A grey wallpaper gives a quiet, nearly colourless theme
-- Settings → Colours: Wallpaper or Tokyo Night (remembered)
-- Where the wallpaper comes from, first match wins:
-  1. `~/.local/state/shell-new/palette.json` — `{"source": "#rrggbb"}` (or
-     `{"source": {"DP-1": "#…", "": "#…"}}` per monitor). Lets shell-new hand over the exact
-     colour it uses, once it has its own wallpaper theme
-  2. `~/.local/state/shell-new/wallpapers` — shell-new's `MONITOR|/path` lines
-  3. `hyprctl hyprpaper listactive`
-- Video wallpapers work too (one frame through `ffmpeg`). With no wallpaper found it stays
-  Tokyo Night
-
-### 11.1 — settings
-- Gear button at the right of the toolbar, or Ctrl+, opens Settings. Changes apply at once:
-  colours (with the colour picked from the wallpaper), grid or list, icon size, thumbnails,
-  hidden files, sort order, sidebar, details pane, and whether last session's tabs come back
-
-### 11.2
-- Settings → Files → "Search in": whether a new search starts in this folder or in subfolders too
-
-## Stage 12 — Kansio as the system file picker
-
-When an app asks for a file through xdg-desktop-portal (Flatpaks, Firefox, GTK/Qt apps set up to
-use the portal), you get a Kansio window: sidebar, bookmarks, tabs, search, split view, Quick
-Look, thumbnails, all of it, plus a bar along the bottom:
-
-- **Open:** pick one file, or several when the app allows it (Ctrl/Shift-click, selection box).
-  Double-click or Enter picks; a selected folder is entered instead
-- **Save:** a Name field (the name is pre-filled and its stem selected). Clicking a file copies its
-  name. An existing name asks before replacing; a folder name goes into that folder
-- **Folders:** only folders are shown; "Select" takes the selected folder, or the one you're in
-- **File types:** the app's filters (`Images`, `*.png`, `image/*` …) as a chip with a menu; files
-  that don't match are hidden
-- **App options** (e.g. an encoding, a checkbox) show as chips and are passed back
-- Esc (with nothing selected) or closing the window cancels. The next picker starts where the last
-  one finished, unless the app asks for a folder
-- Picker windows have the app id `kansio-picker`, so a window rule can float and size them
-
-### Setting it up (Hyprland)
-
-1. Install with the `/usr` prefix, so xdg-desktop-portal and D-Bus find the backend:
-   ```sh
-   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
-   cmake --build build -j && sudo cmake --install build
-   ```
-   This adds `/usr/share/xdg-desktop-portal/portals/kansio.portal` and a D-Bus service that
-   starts `kansio --portal` on demand.
-2. Tell xdg-desktop-portal to use it for file choosing, in
+1. Install as above.
+2. Point xdg-desktop-portal at Kansio for file choosing. On Hyprland, in
    `~/.config/xdg-desktop-portal/hyprland-portals.conf`:
    ```ini
    [preferred]
    default=hyprland;gtk
    org.freedesktop.impl.portal.FileChooser=kansio
    ```
-3. `systemctl --user restart xdg-desktop-portal`
-4. Firefox: `about:config` → `widget.use-xdg-desktop-portal.file-picker` = `1`.
+   (For another desktop, use `<desktop>-portals.conf`, where `<desktop>` is
+   `$XDG_CURRENT_DESKTOP` in lowercase.)
+3. Reload:
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user restart xdg-desktop-portal
+   ```
+4. Firefox: set `widget.use-xdg-desktop-portal.file-picker` to `1` in `about:config`.
    GTK apps: `GTK_USE_PORTAL=1`. Qt apps: `QT_QPA_PLATFORMTHEME=xdgdesktopportal`.
-   Flatpaks use the portal already.
 
-To try it without the portal: `kansio --pick open|save|folder [--multiple] [--filename NAME]
-[--folder DIR] [--filter 'Images|*.png;image/*']` prints the picked paths.
+The backend starts on demand and quits after a minute without a picker open. Picker windows use
+the app id `kansio-picker`, so you can give them their own window rules.
 
-### 12.2
-- Right-click a Places entry: Open, Open in new tab
+Try it without the portal: `kansio --pick open|save|folder [--multiple] [--filename NAME]
+[--folder DIR] [--filter 'Images|*.png;image/*']` prints the chosen paths.
 
-### 12.3 — more thumbnails
-- Kansio now makes these previews itself:
-  - documents with a preview saved inside: LibreOffice (odt, ods, odp, odg…), MS Office
-    (docx/xlsx/pptx, when saved with a preview), Krita, OpenRaster, 3MF print files
-  - EPUB covers, comic books (cbz, cbr, cb7: the first page)
-  - Windows programs and libraries (exe, dll): their own icon
-  - .desktop launchers: the app's icon from your icon theme
-  - fonts (ttf, otf…): an "Aa" sample card
-  - Blender files: the preview Blender saved (uncompressed .blend only)
-- Without a system thumbnailer installed, videos fall back to `ffmpeg` and PDFs to `pdftoppm`
-  (poppler). SVG icons and images need `qt6-svg`
-- Every file type except text and source code now asks for a thumbnail, so anything your
-  system's thumbnailers (`/usr/share/thumbnailers`) can do shows up too
-- Files that failed before are tried again once
+## Usage
 
-### 12.4
-- Folder sizes are counted like `du -x`: only the folder's own drive (so `/` no longer adds
-  up /proc, /sys or other mounted drives), symlinks not followed, hard-linked files counted once
-
-### 12.5
-- Opening files no longer goes through xdg-open / the portal (which could ask for an app even
-  with a default set). Kansio reads your defaults (`mimeapps.list`, also what "Always use" in
-  Open with… sets) and starts the app itself; several files for one app open in one go.
-  Files no app is registered for get the Open with… chooser
-
-### 12.6
-- The picker backend now also installs a systemd user service (`kansio-portal.service`), which
-  D-Bus starts it through, like the other portal backends: it runs with the session's
-  environment, restarts if it crashes, and logs to the journal (`journalctl --user -u kansio-portal`)
-- If it's started without `WAYLAND_DISPLAY` (D-Bus activated before Hyprland shared its
-  environment), it finds the Wayland socket itself instead of failing to start
-- After installing: `systemctl --user daemon-reload && systemctl --user restart xdg-desktop-portal`
-
-### 12.7.2 — faster on phones and network shares
-- Folders on phones and shares (GVfs, sshfs, rclone, NFS, SMB) no longer count what's in every
-  subfolder before showing (the list view shows "—"), the details pane counts only the top level
-  there, thumbnails for them load one at a time on their own queue and skip files over 64 MB
-- Thumbnails that scrolled away or belong to a folder you left are dropped before they're read
-
-### 12.7.1
-- Android phones and cameras show up (they were mistaken for USB drives and left to UDisks2)
-
-### 12.7 — phones, cameras and network shares
-- Android phones (MTP), iPhones/iPads (AFC), cameras (PTP) and network shares mounted through
-  GVfs (smb, sftp, ftp, WebDAV… e.g. from Nautilus or `gio mount`) show under Drives, like in
-  Nautilus and Thunar. Click to connect and open, ⏏ to disconnect
-- They're browsed through GVfs's folder view (`/run/user/UID/gvfs/…`); the path bar and window
-  title use the device's name
-- Needs `gvfs` plus `gvfs-mtp` (Android), `gvfs-afc` (iPhone), `gvfs-gphoto2` (cameras),
-  `gvfs-smb` (Windows shares). Builds without GIO still work, just without these
-- Android: unlock the phone and pick "File transfer" in its USB notification. iPhone: unlock it
-  and tap "Trust"
-
-### 12.8 — better app suggestions
-- A default set for "any file" (`application/octet-stream`, which nearly every type sits under)
-  no longer becomes the app for every file without a default of its own
-- A parent type's default (text/plain's editor for a script) is only used when that app works
-  with this kind of file
-- Suggestions are ordered by fit: apps for this exact type first, then apps made for this kind
-  of file (editors and IDEs for text and code, viewers for pictures, players for audio and
-  video), and apps that only reach the file through some distant parent type last
-
-### 12.9
-- Right-click empty space → **New file** (Ctrl+Alt+N): an empty "New file.txt", straight into
-  renaming. Files in your Templates folder (`XDG_TEMPLATES_DIR`, usually `~/Templates`) show
-  as "New <template>" and are copied in. Ctrl+Z removes a new file while it's unchanged
-- Picker: a folder with nothing pickable now says so ("No folders here", "No matching files
-  here") instead of pointing at Ctrl+H; that hint only shows when hidden items would help
-
-### 12.10
-- Kansio has its own app icon (installed to the hicolor theme as `kansio`, SVG plus PNG sizes)
-
-### 12.11 — memory
-- The picker backend (`kansio --portal`) quits after a minute with no picker open, instead of
-  keeping a whole Qt Quick + graphics driver setup in memory; D-Bus starts it again on the next
-  file dialog
-- After a few idle seconds Kansio runs the JavaScript garbage collector, drops unused compiled
-  components and returns freed heap memory to the system
-- Settings → Window → "Draw without the GPU": software rendering, roughly a third of the memory
-  (most of what a Qt Quick app "uses" is the graphics driver), applies at the next start
-
-## Keys
+### Keyboard shortcuts
 
 | Key | Action |
 |---|---|
 | Enter / double-click | Open |
+| Space | Quick Look |
 | Backspace, Alt+↑ | Parent folder |
 | Alt+← / Alt+→ | Back / forward |
 | Alt+Home | Home |
 | Ctrl+L | Edit path |
-| Ctrl+F | Filter |
-| Ctrl+H | Hidden files |
+| Ctrl+F | Search |
+| Ctrl+H | Show hidden files |
 | F5, Ctrl+R | Refresh |
-| Esc | Clear filter, then selection |
+| Esc | Clear search, then selection |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste |
-| F2 | Rename |
-| Delete | Move to Trash |
-| Shift+Delete | Delete permanently |
-| Ctrl+Shift+N | New folder |
+| F2 | Rename (several selected: batch rename) |
+| Delete / Shift+Delete | Move to Trash / delete permanently |
+| Ctrl+Shift+N / Ctrl+Alt+N | New folder / new file |
 | Ctrl+Z | Undo |
+| Ctrl+A | Select all |
+| Ctrl+1 / Ctrl+2 | Grid / list view |
 | Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0 | Icon size |
-| Menu key | Context menu |
-| Ctrl+T / Ctrl+W | New tab / close tab |
-| Ctrl+Shift+T | Reopen closed tab |
-| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PgDn / PgUp | Next / previous tab |
+| Ctrl+T / Ctrl+W / Ctrl+Shift+T | New tab / close tab / reopen closed tab |
+| Ctrl+Tab, Ctrl+PgDn / Ctrl+Shift+Tab, Ctrl+PgUp | Next / previous tab |
 | Alt+1 … Alt+9 | Go to tab (9 = last) |
+| F3 / F6 | Split view / switch side |
+| Shift+F5 / Shift+F6 | Copy / move to the other side |
+| F9 | Sidebar |
 | Ctrl+I | Details pane |
-| Space | Quick Look |
 | Ctrl+D | Bookmark current folder |
 | Ctrl+, | Settings |
-| Ctrl+Alt+N | New file |
-| F9 | Show / hide sidebar |
-| F3 | Split view on / off |
-| F6 | Switch side (split view) |
-| Shift+F5 / Shift+F6 | Copy / move to other side |
-| F2 with several selected | Batch rename |
+| Menu key | Context menu |
 | Ctrl+Q | Quit |
+
+Middle-click a folder or sidebar entry to open it in a new tab. While dragging, hold Ctrl to
+copy, Shift to move, or Ctrl+Shift to create links.
+
+### Settings
+
+Settings (Ctrl+, or the gear button) covers colours, layout, icon size, thumbnails, hidden files,
+sort order, the default search scope, the sidebar and details pane, reopening tabs, and drawing
+without the GPU (uses much less memory, slightly less smooth). Everything is stored in
+`~/.config/kansio/kansio.conf`.
+
+### Wallpaper colours
+
+With colours set to "Wallpaper", Kansio picks a source colour from your wallpaper and turns the
+Tokyo Night palette towards it, keeping its contrast. It changes live when the wallpaper does. The
+wallpaper is found through, in order:
+
+1. `~/.local/state/shell-new/palette.json` (`{"source": "#rrggbb"}`)
+2. `~/.local/state/shell-new/wallpapers` (`MONITOR|/path` lines)
+3. `hyprctl hyprpaper listactive`
+
+### Window rules (Hyprland)
+
+The main window's class is `kansio`, file pickers are `kansio-picker`.
+
+## Troubleshooting
+
+- **Icons show as boxes:** install a Nerd Font (JetBrainsMono Nerd Font).
+- **An old version keeps starting after installing:** check `which -a kansio`. An earlier install
+  to `/usr/local` comes first in `PATH`; remove `/usr/local/bin/kansio` and the matching files in
+  `/usr/local/share`.
+- **The file picker doesn't appear:** check `journalctl --user -b -u kansio-portal` and
+  `journalctl --user -b -u xdg-desktop-portal`. A leftover
+  `/usr/local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.kansio.service` from an
+  older install takes priority and must be removed.
+- **A phone doesn't show up:** unlock it and pick "File transfer" (Android) or tap "Trust"
+  (iPhone). `KANSIO_DEBUG_GVFS=1 kansio` lists every device Kansio sees.
+- **Scrolling feels off:** `KANSIO_DEBUG_WHEEL=1 kansio` prints what your mouse sends. The speed is
+  `speed` under `[scroll]` in the config file.
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `src/main.cpp` | Startup, `--portal` and `--pick` modes |
+| `src/filemodel.*` | Folder listing, sorting, selection, history, search |
+| `src/fileops.*` | Copy, move, trash, rename, archives, undo |
+| `src/thumbnails.*`, `src/thumbextra.*`, `src/coverart.*` | Thumbnails and previews |
+| `src/fileinfo.*` | Details pane data (sizes, media info, text preview) |
+| `src/drives.*`, `src/drives_gio.cpp` | UDisks2 drives; phones and shares through GVfs |
+| `src/apps.*` | Desktop entries, default apps, launching |
+| `src/portal.*` | xdg-desktop-portal FileChooser backend |
+| `src/colorscheme.*` | Wallpaper colours |
+| `src/fshelper.*` | Places, bookmarks, paths, settings |
+| `qml/` | The interface; `Theme.qml` holds colours, shapes, fonts and motion |
+| `data/` | Desktop entry, icon, portal and service files |
+
+## Contributing
+
+Bug reports and pull requests are welcome. Every push and pull request is built on Arch Linux
+(latest Qt) and Ubuntu 24.04 (Qt 6.4, the oldest supported) by GitHub Actions. `kansio --version`
+shows the version you're running; please include it in bug reports.
+
+## License
+
+Kansio is free software, released under the [GNU General Public License v3.0](LICENSE) or
+(at your option) any later version.

@@ -61,6 +61,7 @@ private:
 static void usage()
 {
     std::fputs("Usage: kansio [FOLDER]\n"
+               "       kansio --version\n"
                "       kansio --portal            run as the xdg-desktop-portal file chooser\n"
                "       kansio --pick open|save|folder [--multiple] [--filename NAME]\n"
                "                     [--folder DIR] [--filter 'Label|*.png;image/*'] ...\n"
@@ -95,6 +96,12 @@ static void findDisplayForPortal()
 
 int main(int argc, char *argv[])
 {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-v") == 0) {
+            std::printf("kansio %s\n", KANSIO_VERSION);
+            return 0;
+        }
+    }
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--portal") == 0)
             findDisplayForPortal();

@@ -1,0 +1,54 @@
+# Maintainer: Su0pp <https://github.com/Su0pp>
+pkgname=kansio-git
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc="File manager in the Tokyo Night style with Material 3 Expressive shapes (Qt 6 / QML)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Su0pp/Kansio"
+license=('GPL-3.0-or-later')
+depends=('qt6-base' 'qt6-declarative' 'libarchive' 'glib2' 'ttf-jetbrains-mono-nerd' 'hicolor-icon-theme')
+makedepends=('git' 'cmake' 'pkgconf')
+optdepends=(
+  'udisks2: mount, unlock and eject drives'
+  'gvfs: phones, cameras and network shares'
+  'gvfs-mtp: Android phones'
+  'gvfs-afc: iPhones and iPads'
+  'gvfs-gphoto2: cameras'
+  'gvfs-smb: Windows / Samba shares'
+  'ffmpeg: audio and video details, video thumbnails'
+  'ffmpegthumbnailer: faster video thumbnails'
+  'poppler: PDF thumbnails'
+  'qt6-imageformats: WebP, TIFF and more image formats'
+  'kimageformats: AVIF, HEIC, JXL and more image formats'
+  'qt6-svg: SVG images and icons'
+  'xdg-desktop-portal: use Kansio as the system file picker'
+)
+provides=('kansio')
+conflicts=('kansio')
+source=("kansio::git+https://github.com/Su0pp/Kansio.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd kansio
+  # Tags like v0.2.0 give 0.2.0.r3.gabc1234; before the first tag, the CMake version is used.
+  if git describe --long --tags --abbrev=7 >/dev/null 2>&1; then
+    git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+  else
+    local base
+    base=$(sed -n 's/^project(kansio VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+    printf '%s.r%s.g%s' "$base" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  fi
+}
+
+build() {
+  cmake -S kansio -B build \
+    -DCMAKE_BUILD_TYPE=None \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -Wno-dev
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 kansio/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
