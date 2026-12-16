@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QMutex>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QVariant>
 #include <QWaitCondition>
@@ -47,7 +48,8 @@ public:
     // Archives
     QString archiveFormat;   // compress: zip, tar.gz, tar.zst, tar.xz, 7z
     QString archiveName;     // compress: name without extension
-    QString passphrase;      // extract: for encrypted archives; compress: zip AES-256
+    QString passphrase;      // extract: for encrypted archives; compress: zip AES-256 / 7z AES-256
+    bool hideNames = true;   // compress, 7z with a password: encrypt the file names too
     bool forceFolder = false; // extract: always into a new folder
     bool needsPassphrase = false;
 
@@ -78,6 +80,26 @@ private:
     void runExtract();
     void runCompress();
     bool extractOne(const QString &archive);
+
+    // Where an extraction lands (shared by libarchive and 7-Zip extraction).
+    struct ExtractPlan {
+        bool single = false;   // one top-level item, placed straight into dest
+        bool topIsDir = true;
+        bool merging = false;  // into a folder that's already there
+        QString topName;       // the top-level item (single) or the new folder's name
+        QString topTarget;     // where it ends up (may be a "(2)" name)
+    };
+    // Asks about a name that's taken. False: skipped or cancelled.
+    bool planExtract(const QString &archivePath, const QSet<QString> &roots, bool rootIsDir,
+                     qint64 total, int entries, ExtractPlan &plan);
+    // Encrypted 7z archives, which libarchive can't decrypt: the 7-Zip program unpacks into
+    // a hidden folder next to the result, then everything is moved into place.
+    bool extract7z(const QString &archivePath);
+    bool mergeMove(const QString &from, const QString &to, const QString &archivePath, QStringList &madeHere);
+    // Runs 7-Zip with the passphrase on stdin, following its progress (0..1 of `weight`
+    // bytes). Exit code, or -1 when cancelled; its messages go to `output`.
+    int run7z(const QStringList &args, const QString &workDir, int passphraseCopies, qint64 weight,
+              const QString &label, QString *output);
 
     // Returns false if the entry was skipped/failed. `dst` may be changed (keep both).
     bool copyEntry(const QString &src, QString dst, bool topLevel, QString *finalDst = nullptr);
@@ -181,9 +203,12 @@ public:
     Q_INVOKABLE int extract(const QStringList &archives, const QString &destDir, bool intoFolder,
                             const QString &passphrase = QString());
     Q_INVOKABLE int compress(const QStringList &paths, const QString &destDir, const QString &name,
-                             const QString &format, const QString &passphrase = QString());
+                             const QString &format, const QString &passphrase = QString(),
+                             bool hideNames = true);
     // True for files libarchive can most likely open (by extension / type).
     Q_INVOKABLE bool isArchive(const QString &path) const;
+    // 7-Zip is installed (needed for password-protected 7z archives)
+    Q_INVOKABLE bool has7z() const;
 
     // Synchronous. Returns an error message, or "" on success.
     Q_INVOKABLE QString rename(const QString &path, const QString &newName);

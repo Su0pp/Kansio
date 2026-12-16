@@ -13,6 +13,15 @@
 #include <QStorageInfo>
 #include <QUrl>
 #include <QSaveFile>
+#include <QImageReader>
+#include <QRegularExpression>
+#include <QSet>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextDocumentFragment>
+#include <QTextList>
+#include <QTextTable>
 
 #include <unistd.h>
 
@@ -545,4 +554,433 @@ QString FsHelper::dragIconUrl(const QStringList &paths, const QString &glyph, co
                .arg(glyph.isEmpty() ? 0 : glyph.toUcs4().value(0), 0, 16)
                .arg(QString(color).remove(QLatin1Char('#')))
            + QString::fromLatin1(QUrl::toPercentEncoding(paths.first()));
+}
+
+// Natural, case-insensitive compare ("file2" < "file10") that doesn't depend on
+// the locale (QCollator's numeric mode silently stops working under LANG=C).
+int FsHelper::naturalCompare(const QString &a, const QString &b)
+{
+    const int na = a.size(), nb = b.size();
+    int i = 0, j = 0;
+    while (i < na && j < nb) {
+        const QChar ca = a.at(i), cb = b.at(j);
+        if (ca.isDigit() && cb.isDigit()) {
+            // Compare whole digit runs as numbers: skip leading zeros, then length, then digits.
+            int si = i, sj = j;
+            while (si < na && a.at(si) == QLatin1Char('0')) ++si;
+            while (sj < nb && b.at(sj) == QLatin1Char('0')) ++sj;
+            int ei = si, ej = sj;
+            while (ei < na && a.at(ei).isDigit()) ++ei;
+            while (ej < nb && b.at(ej).isDigit()) ++ej;
+            const int la = ei - si, lb = ej - sj;
+            if (la != lb)
+                return la < lb ? -1 : 1;
+            for (int k = 0; k < la; ++k) {
+                const QChar x = a.at(si + k), y = b.at(sj + k);
+                if (x != y)
+                    return x < y ? -1 : 1;
+            }
+            i = ei;
+            j = ej;
+            continue;
+        }
+        const QChar fa = ca.toCaseFolded(), fb = cb.toCaseFolded();
+        if (fa != fb)
+            return fa < fb ? -1 : 1;
+        ++i;
+        ++j;
+    }
+    if (i < na) return 1;
+    if (j < nb) return -1;
+    return 0;
+}
+
+namespace {
+
+// README-style HTML (centred headers, <img> with a width, badges in <a>, <br>, tables of
+// screenshots) turned into the Markdown it stands for. Qt's Markdown reader loses track
+// after a tag that's never closed (<br>, <img>) and drops the rest of the text, so none of
+// it reaches it as HTML. Code blocks and `code spans` are left exactly as they are.
+QString htmlToMarkdown(const QString &markdown)
+{
+    static const QRegularExpression comment(QStringLiteral("<!--.*?-->"), QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression heading(QStringLiteral("^\\s*<h([1-6])\\b[^>]*>(.*?)</h\\1>\\s*$"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression img(QStringLiteral("<img\\b([^>]*)/?>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression attr(QStringLiteral("\\b(src|alt|width|title)\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression link(QStringLiteral("<a\\b[^>]*\\bhref\\s*=\\s*[\"']([^\"']*)[\"'][^>]*>(.*?)</a>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression bold(QStringLiteral("<(b|strong)\\b[^>]*>(.*?)</\\1>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression ital(QStringLiteral("<(i|em)\\b[^>]*>(.*?)</\\1>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression code(QStringLiteral("<(code|kbd|samp)\\b[^>]*>(.*?)</\\1>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression br(QStringLiteral("<br\\s*/?>"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression anyTag(QStringLiteral("</?[a-zA-Z][a-zA-Z0-9-]*(\\s[^<>]*)?/?>"));
+
+    auto convertText = [&](QString t) {
+        // <img> → ![alt](src "kansio:width=N")
+        for (int guard = 0; guard < 200; ++guard) {
+            const auto m = img.match(t);
+            if (!m.hasMatch())
+                break;
+            QString src, alt, width;
+            auto it = attr.globalMatch(m.captured(1));
+            while (it.hasNext()) {
+                const auto a = it.next();
+                const QString v = !a.captured(3).isNull() ? a.captured(3) : !a.captured(4).isNull() ? a.captured(4) : a.captured(5);
+                const QString k = a.captured(1).toLower();
+                if (k == QLatin1String("src")) src = v;
+                else if (k == QLatin1String("alt")) alt = v;
+                else if (k == QLatin1String("width")) width = v;
+            }
+            alt.remove(QLatin1Char('[')).remove(QLatin1Char(']'));
+            QString md;
+            if (!src.isEmpty()) {
+                md = QStringLiteral("![%1](<%2>").arg(alt, src);
+                if (width.toInt() > 0)
+                    md += QStringLiteral(" \"kansio:width=%1\"").arg(width.toInt());
+                md += QLatin1Char(')');
+            }
+            t.replace(m.capturedStart(), m.capturedLength(), md);
+        }
+        for (int guard = 0; guard < 200; ++guard) {
+            const auto m = link.match(t);
+            if (!m.hasMatch())
+                break;
+            t.replace(m.capturedStart(), m.capturedLength(), QStringLiteral("[%1](<%2>)").arg(m.captured(2), m.captured(1)));
+        }
+        t.replace(bold, QStringLiteral("**\\2**"));
+        t.replace(ital, QStringLiteral("*\\2*"));
+        t.replace(code, QStringLiteral("`\\2`"));
+        t.replace(br, QStringLiteral("\\\n")); // a backslash at the end of a line: a line break
+        t.remove(anyTag);
+        return t;
+    };
+
+    // align="center" (the usual README header) is kept: lines inside such an element get
+    // an invisible mark that centres their paragraph later.
+    static const QRegularExpression centerOpen(QStringLiteral("<(p|div|h[1-6]|table)\\b[^>]*\\balign\\s*=\\s*[\"']?center"),
+                                               QRegularExpression::CaseInsensitiveOption);
+    const QString mark(QChar(0x2063));
+    QString centerTag;
+
+    const QString src = QString(markdown).remove(comment);
+    QStringList out;
+    bool inFence = false;
+    QString fence;
+    for (const QString &line : src.split(QLatin1Char('\n'))) {
+        const QString t = line.trimmed();
+        if (!inFence && (t.startsWith(QLatin1String("```")) || t.startsWith(QLatin1String("~~~")))) {
+            inFence = true;
+            fence = t.left(3);
+            out << line;
+            continue;
+        }
+        if (inFence) {
+            if (t.startsWith(fence))
+                inFence = false;
+            out << line;
+            continue;
+        }
+        if (!line.contains(QLatin1Char('<'))) {
+            out << (!centerTag.isEmpty() && !t.isEmpty() ? mark + line.trimmed() : line);
+            continue;
+        }
+        if (centerTag.isEmpty()) {
+            const auto c = centerOpen.match(line);
+            if (c.hasMatch())
+                centerTag = c.captured(1).toLower();
+        }
+        const bool centered = !centerTag.isEmpty();
+        if (centered && line.contains(QStringLiteral("</") + centerTag, Qt::CaseInsensitive))
+            centerTag.clear();
+        const auto h = heading.match(line);
+        if (h.hasMatch()) {
+            out << QString(h.captured(1).toInt(), QLatin1Char('#')) + QLatin1Char(' ') + (centered ? mark : QString())
+                       + convertText(h.captured(2)).trimmed();
+            continue;
+        }
+        // Outside `code spans` only
+        QString result;
+        const QStringList parts = line.split(QLatin1Char('`'));
+        for (int i = 0; i < parts.size(); ++i) {
+            if (i)
+                result += QLatin1Char('`');
+            result += (i % 2 == 0 && (parts.size() % 2 == 1 || i < parts.size() - 1)) ? convertText(parts.at(i)) : parts.at(i);
+        }
+        // A line that held only tags is now blank: keeps paragraphs apart, as the tags did.
+        out << (result.trimmed().isEmpty() ? QString() : centered ? mark + result.trimmed() : result);
+    }
+    return out.join(QLatin1Char('\n'));
+}
+
+} // namespace
+
+QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath, const QString &textColor,
+                               const QString &linkColor, const QString &codeBackground,
+                               const QString &mutedColor, int maxImageWidth) const
+{
+    QTextDocument doc;
+    doc.setMarkdown(htmlToMarkdown(markdown));
+    // Centre what was inside align="center", and drop the marks.
+    for (QTextCursor c = doc.find(QString(QChar(0x2063))); !c.isNull(); c = doc.find(QString(QChar(0x2063)), c)) {
+        QTextBlockFormat bf = c.blockFormat();
+        bf.setAlignment(Qt::AlignHCenter);
+        c.setBlockFormat(bf);
+        c.removeSelectedText();
+    }
+    const QDir dir = QFileInfo(filePath).absoluteDir();
+    const QColor text(textColor), link(linkColor), codeBg(codeBackground), muted(mutedColor);
+
+    // Images: local ones by full path (so they show), anything remote replaced by its alt
+    // text. A preview shouldn't tell a server that the file was opened.
+    QList<std::pair<int, int>> remote; // position, length
+    for (QTextBlock b = doc.begin(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            const QTextCharFormat cf = f.charFormat();
+            if (!cf.isImageFormat())
+                continue;
+            QTextImageFormat img = cf.toImageFormat();
+            const QString name = img.name();
+            const QUrl url(name);
+            if (url.scheme().isEmpty() || url.isLocalFile()) {
+                const QString local = url.isLocalFile() ? url.toLocalFile()
+                                                        : dir.absoluteFilePath(QUrl::fromPercentEncoding(name.toUtf8()));
+                if (QFileInfo::exists(local)) {
+                    img.setName(QUrl::fromLocalFile(local).toString());
+                    // Keep big screenshots inside the preview's width.
+                    QSize natural = QImageReader(local).size();
+                    // A width the README asked for (<img width="112">), else the image's own.
+                    const QString title = img.stringProperty(QTextFormat::ImageTitle);
+                    const int asked = title.startsWith(QLatin1String("kansio:width="))
+                        ? title.mid(13).toInt() : 0;
+                    if (asked > 0) {
+                        img.clearProperty(QTextFormat::ImageTitle);
+                        if (!natural.isValid() || natural.isEmpty())
+                            natural = QSize(asked, asked);
+                    }
+                    double w = asked > 0 ? asked : img.width() > 0 ? img.width() : natural.width();
+                    if (maxImageWidth > 0 && w > maxImageWidth)
+                        w = maxImageWidth;
+                    if (natural.isValid() && natural.width() > 0 && w > 0) {
+                        img.setWidth(w);
+                        img.setHeight(w * natural.height() / natural.width());
+                    }
+                    QTextCursor c(&doc);
+                    c.setPosition(f.position());
+                    c.setPosition(f.position() + f.length(), QTextCursor::KeepAnchor);
+                    c.setCharFormat(img);
+                    continue;
+                }
+            }
+            remote.append({ f.position(), f.length() });
+        }
+    }
+    for (auto it = remote.crbegin(); it != remote.crend(); ++it) {
+        QTextCursor c(&doc);
+        c.setPosition(it->first);
+        c.setPosition(it->first + it->second, QTextCursor::KeepAnchor);
+        c.removeSelectedText();
+    }
+    // Lines that held nothing but those (a row of badges) go too.
+    if (!remote.isEmpty()) {
+        for (QTextBlock b = doc.begin(); b.isValid();) {
+            const QTextBlock next = b.next();
+            bool hasImage = false;
+            for (auto it = b.begin(); !it.atEnd() && !hasImage; ++it)
+                hasImage = it.fragment().charFormat().isImageFormat();
+            if (b.text().trimmed().isEmpty() && !hasImage && next.isValid() && b.blockFormat().headingLevel() == 0
+                && !b.blockFormat().hasProperty(QTextFormat::BlockCodeFence)) {
+                QTextCursor c(b);
+                c.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
+                c.removeSelectedText();
+            }
+            b = next;
+        }
+    }
+
+    // Some Qt versions keep a fenced code block's format going for the lines after it
+    // when it sits inside a list item. Undo that for anything that isn't really code.
+    QSet<QString> codeLines;
+    {
+        bool inFence = false;
+        QString fence;
+        for (const QString &line : markdown.split(QLatin1Char('\n'))) {
+            const QString t = line.trimmed();
+            if (!inFence && (t.startsWith(QLatin1String("```")) || t.startsWith(QLatin1String("~~~")))) {
+                inFence = true;
+                fence = t.left(3);
+            } else if (inFence && t.startsWith(fence)) {
+                inFence = false;
+            } else if (inFence) {
+                codeLines.insert(t);
+            }
+        }
+    }
+    // Likewise a paragraph that continues a list item can come back as an item of its own.
+    // Real items start on a line with a marker ("1.", "-", "*", "+").
+    QStringList itemStarts;
+    {
+        static const QRegularExpression item(QStringLiteral("^\\s*(?:\\d+[.)]|[-*+])\\s+(?:\\[[ xX]\\]\\s+)?(.*)$"));
+        static const QRegularExpression marks(QStringLiteral("[`*_\\[\\]]"));
+        for (const QString &line : markdown.split(QLatin1Char('\n'))) {
+            const auto m = item.match(line);
+            if (m.hasMatch())
+                itemStarts << m.captured(1).remove(marks).left(12).trimmed();
+        }
+    }
+    auto isItemStart = [&](const QString &text) {
+        const QString t = text.trimmed();
+        for (const QString &s : std::as_const(itemStarts))
+            if (!s.isEmpty() && t.startsWith(s.left(std::min<qsizetype>(s.size(), t.size()))))
+                return true;
+        return false;
+    };
+    for (QTextBlock b = doc.begin(); b.isValid(); b = b.next()) {
+        QTextBlockFormat bf = b.blockFormat();
+        if (!bf.hasProperty(QTextFormat::BlockCodeFence) || codeLines.contains(b.text().trimmed()))
+            continue;
+        bf.clearProperty(QTextFormat::BlockCodeFence);
+        bf.clearProperty(QTextFormat::BlockCodeLanguage);
+        bf.setNonBreakableLines(false);
+        QTextCursor c(b);
+        c.setBlockFormat(bf);
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            QTextCharFormat cf = f.charFormat();
+            cf.clearProperty(QTextFormat::FontFixedPitch);
+            cf.clearProperty(QTextFormat::FontFamilies);
+            QTextCursor fc(&doc);
+            fc.setPosition(f.position());
+            fc.setPosition(f.position() + f.length(), QTextCursor::KeepAnchor);
+            fc.setCharFormat(cf);
+        }
+    }
+
+    for (QTextBlock b = doc.begin(); b.isValid(); b = b.next()) {
+        QTextList *list = b.textList();
+        if (!list || b.blockFormat().hasProperty(QTextFormat::BlockCodeFence) || isItemStart(b.text())
+            || codeLines.contains(b.text().trimmed()))
+            continue;
+        const int indent = list->format().indent();
+        list->remove(b);
+        QTextBlockFormat bf = b.blockFormat();
+        bf.setIndent(indent);
+        QTextCursor(b).setBlockFormat(bf);
+    }
+
+    // Centred rows of pictures (the screenshots at the top of a README): Qt Quick draws
+    // images at the left edge of a centred line, so each row goes into a borderless table,
+    // which it does centre.
+    constexpr int imageRowProperty = QTextFormat::UserProperty + 1;
+    for (QTextBlock b = doc.begin(); b.isValid();) {
+        const QTextBlock next = b.next();
+        if (!(b.blockFormat().alignment() & Qt::AlignHCenter) || b.textList() || b.blockFormat().headingLevel() > 0) {
+            b = next;
+            continue;
+        }
+        QList<QTextImageFormat> images;
+        bool onlyImages = true;
+        for (auto it = b.begin(); !it.atEnd() && onlyImages; ++it) {
+            const QTextFragment f = it.fragment();
+            if (f.charFormat().isImageFormat()) {
+                for (int i = 0; i < f.length(); ++i)
+                    images << f.charFormat().toImageFormat();
+            } else if (!f.text().trimmed().isEmpty() && f.text().trimmed() != QString(QChar(QChar::Nbsp))) {
+                onlyImages = false;
+            }
+        }
+        if (onlyImages && !images.isEmpty()) {
+            QTextCursor c(b);
+            c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            c.removeSelectedText();
+            QTextTableFormat tf;
+            tf.setAlignment(Qt::AlignHCenter);
+            tf.setBorder(0);
+            tf.setBorderStyle(QTextFrameFormat::BorderStyle_None);
+            tf.setCellPadding(4);
+            tf.setCellSpacing(4);
+            tf.setTopMargin(4);
+            tf.setBottomMargin(8);
+            tf.setProperty(imageRowProperty, true);
+            QTextTable *t = c.insertTable(1, int(images.size()), tf);
+            for (int i = 0; i < images.size(); ++i)
+                t->cellAt(0, i).firstCursorPosition().insertImage(images.at(i));
+        }
+        b = next;
+    }
+
+    // Spacing and colours, block by block
+    for (QTextBlock b = doc.begin(); b.isValid(); b = b.next()) {
+        QTextCursor c(b);
+        QTextBlockFormat bf = b.blockFormat();
+        const int level = bf.headingLevel();
+        const bool code = bf.hasProperty(QTextFormat::BlockCodeFence) || bf.nonBreakableLines();
+        if (level > 0) {
+            bf.setTopMargin(level <= 2 ? 22 : 16);
+            bf.setBottomMargin(level == 1 ? 10 : 6);
+        } else if (code) {
+            // A code block inside a list item isn't an item of its own (Qt would number it).
+            if (QTextList *list = b.textList()) {
+                const int indent = list->format().indent();
+                list->remove(b);
+                bf = b.blockFormat();
+                bf.setIndent(indent);
+            }
+            bf.setBackground(codeBg);
+            bf.setLeftMargin(12);
+            bf.setRightMargin(12);
+            // One box per block: no gaps between its lines.
+            auto isCode = [](const QTextBlock &x) {
+                return x.isValid() && (x.blockFormat().hasProperty(QTextFormat::BlockCodeFence) || x.blockFormat().nonBreakableLines());
+            };
+            bf.setTopMargin(isCode(b.previous()) ? 0 : 10);
+            bf.setBottomMargin(isCode(b.next()) ? 0 : 10);
+        } else if (b.textList()) {
+            bf.setBottomMargin(3);
+        } else if (bf.hasProperty(QTextFormat::BlockQuoteLevel) && bf.intProperty(QTextFormat::BlockQuoteLevel) > 0) {
+            bf.setBottomMargin(8);
+        } else {
+            bf.setBottomMargin(10);
+        }
+        bf.setLineHeight(code ? 100 : 125, QTextBlockFormat::ProportionalHeight);
+        c.setBlockFormat(bf);
+
+        const bool quote = bf.intProperty(QTextFormat::BlockQuoteLevel) > 0;
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            QTextCharFormat cf = f.charFormat();
+            if (cf.isImageFormat())
+                continue;
+            if (cf.isAnchor()) {
+                cf.setForeground(link);
+                cf.setFontUnderline(false);
+            } else if (quote) {
+                cf.setForeground(muted);
+            } else {
+                cf.setForeground(text);
+            }
+            if (cf.fontFixedPitch() && !code)
+                cf.setBackground(codeBg);
+            QTextCursor fc(&doc);
+            fc.setPosition(f.position());
+            fc.setPosition(f.position() + f.length(), QTextCursor::KeepAnchor);
+            fc.setCharFormat(cf);
+        }
+    }
+    // Tables: a little room in the cells
+    for (QTextFrame *fr : doc.rootFrame()->childFrames()) {
+        if (auto *t = qobject_cast<QTextTable *>(fr)) {
+            QTextTableFormat tf = t->format();
+            if (tf.boolProperty(imageRowProperty))
+                continue;
+            tf.setCellPadding(6);
+            tf.setCellSpacing(0);
+            tf.setBorderCollapse(true);
+            tf.setBorder(1);
+            tf.setBorderBrush(muted);
+            tf.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+            tf.setBottomMargin(10);
+            t->setFormat(tf);
+        }
+    }
+    return doc.toHtml();
 }

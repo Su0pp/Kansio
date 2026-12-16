@@ -260,7 +260,15 @@ QImage Thumbnails::get(const QString &path, int size)
                        : flavorPx == 512 ? "x-large" : "xx-large";
     const QString file = root + QLatin1Char('/') + QLatin1String(flavor) + QLatin1Char('/') + hash
                          + QStringLiteral(".png");
-    const QString failFile = root + QStringLiteral("/fail/kansio-2/") + hash + QStringLiteral(".png");
+    // The version goes up whenever Kansio learns new kinds of previews, so files that had
+    // none before get another try (the old folder is cleared once).
+    const QString failFile = root + QStringLiteral("/fail/kansio-3/") + hash + QStringLiteral(".png");
+    static const bool oldCleared = [&] {
+        for (const char *old : { "/fail/kansio-1", "/fail/kansio-2" })
+            QDir(root + QLatin1String(old)).removeRecursively();
+        return true;
+    }();
+    Q_UNUSED(oldCleared);
 
     // Never thumbnail the thumbnail cache itself.
     const bool inCache = fi.absoluteFilePath().startsWith(root + QLatin1Char('/'));

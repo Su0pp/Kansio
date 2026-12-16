@@ -38,6 +38,33 @@ Popup {
     readonly property bool isImage: !info.isDir && (info.mime || "").startsWith("image/") && (info.width || 0) > 0
     readonly property bool hasMedia: !!info.media && !!info.media.sections && info.media.sections.length > 0
     readonly property bool isText: !!info.text
+    readonly property bool isArchive: !!info.archive
+    readonly property bool isMarkdown: isText && ["md", "markdown", "mdown", "mkd"].indexOf(suffix) >= 0
+    // Markdown shows rendered by default; the header button flips to the source.
+    property bool showSource: false
+    // Archive tree: indexes of folded folders. Big archives start with only the top level open.
+    property var folded: ({})
+    readonly property var archiveRows: info.archive ? (info.archive.rows || []) : []
+    onArchiveRowsChanged: {
+        const f = {}
+        if (archiveRows.length > 300)
+            archiveRows.forEach((r, i) => { if (r.dir && r.depth >= 1) f[i] = true })
+        folded = f
+    }
+    readonly property var shownRows: {
+        const out = []
+        let hideDeeper = -1
+        for (let i = 0; i < archiveRows.length; ++i) {
+            const r = archiveRows[i]
+            if (hideDeeper >= 0) {
+                if (r.depth > hideDeeper) continue
+                hideDeeper = -1
+            }
+            out.push(i)
+            if (r.dir && folded[i]) hideDeeper = r.depth
+        }
+        return out
+    }
 
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -155,6 +182,12 @@ Popup {
                     font.pixelSize: Theme.textSm
                     color: Theme.outline
                 }
+                IconButton {
+                    visible: root.isMarkdown
+                    icon: root.showSource ? Icons.eye : Icons.codeTags
+                    tip: root.showSource ? "Show formatted" : "Show source"
+                    onClicked: root.showSource = !root.showSource
+                }
                 IconButton { icon: Icons.back; tip: "Previous (←)"; enabled: root.position > 1; onClicked: root.step(-1, 0) }
                 IconButton { icon: Icons.forward; tip: "Next (→)"; enabled: root.position < root.total; onClicked: root.step(1, 0) }
                 M3Button {
@@ -222,11 +255,17 @@ Popup {
                         width: textFlick.width - 14
                         readOnly: true
                         selectByMouse: true
-                        wrapMode: TextEdit.WrapAnywhere
-                        text: root.info.text || ""
-                        font.family: Theme.iconFont
-                        font.pixelSize: 13
-                        color: Theme.fgDark
+                        readonly property bool rich: root.isMarkdown && !root.showSource
+                        wrapMode: rich ? TextEdit.Wrap : TextEdit.WrapAnywhere
+                        textFormat: rich ? TextEdit.RichText : TextEdit.PlainText
+                        text: rich ? Fs.markdownHtml(root.info.text || "", root.path, Theme.textColor, Theme.primary,
+                                                     Theme.surfaceContainerHigh, Theme.textVariant, Math.max(100, width - 8))
+                                   : (root.info.text || "")
+                        font.family: rich ? Theme.font : Theme.iconFont
+                        font.pixelSize: rich ? 14 : 13
+                        onLinkActivated: link => Qt.openUrlExternally(link)
+                        HoverHandler { cursorShape: qlText.hoveredLink ? Qt.PointingHandCursor : Qt.IBeamCursor }
+                        color: rich ? Theme.textColor : Theme.fgDark
                         selectionColor: Theme.primaryContainer
                     }
                 }
@@ -236,11 +275,62 @@ Popup {
                 }
             }
 
+            // Archives: the whole tree
+            Rectangle {
+                anchors.fill: parent
+                visible: root.isArchive && !root.isText
+                radius: Theme.radiusLg
+                color: Theme.bgDark
+                ArchiveCard {
+                    id: archHead
+                    x: 12
+                    y: 10
+                    width: parent.width - 24
+                    color: "transparent"
+                    listRows: false
+                    contents: root.info.archive || ({})
+                }
+                ListView {
+                    id: archList
+                    anchors.fill: parent
+                    anchors.topMargin: archHead.height + 4
+                    anchors.leftMargin: 26
+                    anchors.rightMargin: 18
+                    anchors.bottomMargin: 10
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.shownRows
+                    ScrollBar.vertical: ScrollBarM3 {}
+                    WheelScroller { flick: archList; notch: 84 }
+                    delegate: ArchiveRow {
+                        required property var modelData
+                        width: archList.width - 14
+                        indent: 20
+                        entry: root.archiveRows[modelData] || ({})
+                        collapsible: true
+                        expanded: !root.folded[modelData]
+                        onToggled: {
+                            const f = Object.assign({}, root.folded)
+                            if (f[modelData]) delete f[modelData]; else f[modelData] = true
+                            root.folded = f
+                        }
+                    }
+                    footer: Text {
+                        visible: !!root.info.archive && (root.info.archive.rowsCut || root.info.archive.truncated)
+                        topPadding: 8
+                        text: "Too many to list them all here"
+                        font.family: Theme.font
+                        font.pixelSize: 11
+                        color: Theme.outline
+                    }
+                }
+            }
+
             // Everything else: the biggest thumbnail (video frame, album art, PDF page...)
             // or the file-type icon, next to its media details.
             Item {
                 anchors.fill: parent
-                visible: !root.isImage && !root.isText
+                visible: !root.isImage && !root.isText && !root.isArchive
 
                 FileGlyph {
                     id: bigThumb

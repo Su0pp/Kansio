@@ -22,6 +22,11 @@ public:
 
     // Sidebar sections. Each entry: { name, path, kind }
     Q_INVOKABLE QVariantList places() const;
+    // Markdown as HTML for a read-only preview: roomier spacing, the given colours, images
+    // next to the file shown, and nothing fetched from the network.
+    Q_INVOKABLE QString markdownHtml(const QString &markdown, const QString &filePath, const QString &textColor,
+                                     const QString &linkColor, const QString &codeBackground,
+                                     const QString &mutedColor, int maxImageWidth) const;
     Q_INVOKABLE QVariantList bookmarks() const;
     // Bookmark editing (the GTK bookmarks file, shared with file pickers and other apps).
     Q_INVOKABLE bool isBookmarked(const QString &path) const;
@@ -44,6 +49,8 @@ public:
     // On a phone, a network share or another remote filesystem (GVfs's FUSE folder, sshfs,
     // rclone, NFS, SMB): every file access is a round trip, so Kansio does less there.
     static bool isSlowFs(const QString &path);
+    // Natural, case-insensitive order ("file2" before "file10"), the same in any locale.
+    static int naturalCompare(const QString &a, const QString &b);
     Q_INVOKABLE bool exists(const QString &path) const { return QFileInfo::exists(path) || QFileInfo(path).isSymLink(); }
     // Every name in a folder (hidden ones included).
     Q_INVOKABLE QStringList listNames(const QString &dir) const;

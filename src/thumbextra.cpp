@@ -6,10 +6,14 @@
 //   - Windows programs and libraries (exe/dll): the program's own icon
 //   - .desktop launchers: the app's icon from the icon theme
 //   - fonts: a sample card
-//   - Blender files: the preview Blender saves in them (uncompressed files only)
+//   - Blender files: the preview Blender saves in them (plain, gzip or zstd; 5.0's format too)
+//   - AppImages: the app's icon (through unsquashfs, without running anything)
+//   - Android apps (apk): the launcher icon
+//   - e-books: FictionBook (fb2) and Kindle (mobi/azw/azw3) covers
 //   - fallbacks when no thumbnailer is installed: video frames through ffmpeg, PDF pages
 //     through pdftoppm
 #include "thumbextra.h"
+#include "fshelper.h"
 
 #include <QBuffer>
 #include <QCollator>
@@ -145,9 +149,7 @@ QImage comicCover(const QString &path, int size)
             pages << n;
     if (pages.isEmpty())
         return {};
-    QCollator c;
-    c.setNumericMode(true);
-    std::sort(pages.begin(), pages.end(), [&](const QString &a, const QString &b) { return c.compare(a, b) < 0; });
+    std::sort(pages.begin(), pages.end(), [](const QString &a, const QString &b) { return FsHelper::naturalCompare(a, b) < 0; });
     return decode(named(path, { pages.first() }), size);
 }
 
@@ -456,27 +458,117 @@ QImage fontCard(const QString &path, int size)
 
 // ---------------------------------------------------------------- Blender
 
+// Reads a .blend whether it's plain or compressed (gzip, or zstd since Blender 3.0):
+// plain files seek past blocks, compressed ones are unpacked as a stream through
+// libarchive's "raw" format, stopping as soon as the preview turns up (it comes early).
+class BlendStream
+{
+public:
+    explicit BlendStream(const QString &path) : m_file(path)
+    {
+        if (!m_file.open(QIODevice::ReadOnly))
+            return;
+        const QByteArray magic = m_file.peek(4);
+        const bool zstd = magic == QByteArray::fromHex("28b52ffd");
+        const bool gzip = magic.startsWith(QByteArray::fromHex("1f8b"));
+        if (!zstd && !gzip) {
+            m_ok = true;
+            return;
+        }
+        m_file.close();
+        m_a = archive_read_new();
+        archive_read_support_filter_all(m_a);
+        archive_read_support_format_raw(m_a);
+        archive_entry *e;
+        m_ok = archive_read_open_filename(m_a, QFile::encodeName(path).constData(), 1 << 16) == ARCHIVE_OK
+            && archive_read_next_header(m_a, &e) == ARCHIVE_OK;
+    }
+    ~BlendStream() { if (m_a) archive_read_free(m_a); }
+    bool ok() const { return m_ok; }
+
+    QByteArray read(qint64 n)
+    {
+        if (!m_a)
+            return m_file.read(n);
+        QByteArray out(qsizetype(n), Qt::Uninitialized);
+        qint64 got = 0;
+        while (got < n) {
+            const la_ssize_t r = archive_read_data(m_a, out.data() + got, size_t(n - got));
+            if (r <= 0)
+                break;
+            got += r;
+        }
+        out.truncate(qsizetype(got));
+        return out;
+    }
+    bool skip(qint64 n)
+    {
+        if (!m_a)
+            return m_file.seek(m_file.pos() + n);
+        // Compressed: no seeking, so read through (in pieces, never all of it at once).
+        static constexpr qint64 piece = 1 << 20;
+        while (n > 0) {
+            const qint64 want = std::min(n, piece);
+            if (read(want).size() != want)
+                return false;
+            n -= want;
+        }
+        return true;
+    }
+
+private:
+    QFile m_file;
+    archive *m_a = nullptr;
+    bool m_ok = false;
+};
+
 QImage blendPreview(const QString &path, int size)
 {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
+    BlendStream f(path);
+    if (!f.ok())
         return {};
-    // Compressed .blend files (gzip / zstd) would need unpacking first: left to the system.
-    const QByteArray head = f.read(12);
-    if (!head.startsWith("BLENDER") || head.size() < 12)
+    // Header: "BLENDER" then either the classic 12-byte form ("BLENDER-v405": pointer size
+    // '_' 4 / '-' 8, endianness 'v' little / 'V' big, version) or, since Blender 5.0, the
+    // longer one that starts with its own length ("BLENDER17-01v0500"), with larger block
+    // headers.
+    QByteArray head = f.read(12);
+    if (head.size() < 12 || !head.startsWith("BLENDER"))
         return {};
-    const bool ptr64 = head.at(7) == '-';
-    const bool little = head.at(8) == 'v';
+    bool ptr64, little, large = false;
+    if (head.at(7) >= '0' && head.at(7) <= '9') {
+        const int len = head.mid(7, 2).toInt();
+        if (len < 17 || len > 64)
+            return {};
+        head += f.read(len - 12);
+        if (head.size() < len || head.at(9) != '-')
+            return {};
+        // "-01": 8-byte pointers and 64-bit lengths
+        large = head.mid(10, 2) == "01";
+        if (!large)
+            return {};
+        ptr64 = true;
+        little = head.at(12) == 'v';
+    } else {
+        ptr64 = head.at(7) == '-';
+        little = head.at(8) == 'v';
+    }
     if (!little)
         return {};
-    const int bhead = ptr64 ? 24 : 20;
-    for (int n = 0; n < 4096 && !f.atEnd(); ++n) {
+    // Block header: code (4), then the data length at 4 (classic) or, in the large form,
+    // code (4), SDNA index (4), old pointer (8), length (8, signed), count (8).
+    const int bhead = large ? 32 : (ptr64 ? 24 : 20);
+    for (int n = 0; n < 4096; ++n) {
         const QByteArray bh = f.read(bhead);
         if (bh.size() < bhead)
             break;
-        const quint32 len = qFromLittleEndian<quint32>(bh.constData() + 4);
+        const qint64 len = large ? qFromLittleEndian<qint64>(bh.constData() + 16)
+                                 : qint64(qFromLittleEndian<quint32>(bh.constData() + 4));
+        if (len < 0)
+            break;
         if (bh.startsWith("TEST")) {
-            const QByteArray d = f.read(qMin<qint64>(len, 64 * 1024 * 1024));
+            if (len < 8 || len > 64 * 1024 * 1024)
+                return {};
+            const QByteArray d = f.read(len);
             if (d.size() < 8) return {};
             const int w = qFromLittleEndian<qint32>(d.constData()), h = qFromLittleEndian<qint32>(d.constData() + 4);
             if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || d.size() < 8 + qsizetype(w) * h * 4) return {};
@@ -488,10 +580,203 @@ QImage blendPreview(const QString &path, int size)
             return fit(img.mirrored(), size);
 #endif
         }
-        if (bh.startsWith("REND") || bh.startsWith("GLOB") || bh.startsWith("DNA1"))
-            ; // keep walking; TEST comes early when present
-        if (!f.seek(f.pos() + len))
+        // The preview comes before the scene data; past these it isn't there.
+        if (bh.startsWith("DATA") || bh.startsWith("DNA1") || bh.startsWith("ENDB"))
             break;
+        if (!f.skip(len))
+            break;
+    }
+    return {};
+}
+
+// ---------------------------------------------------------------- AppImage
+
+// Where the squashfs image starts: right after the ELF runtime, whose end is the end of
+// its section header table.
+qint64 appImageOffset(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return -1;
+    const QByteArray h = f.read(64);
+    if (h.size() < 64 || !h.startsWith("\x7f" "ELF"))
+        return -1;
+    const bool is64 = h.at(4) == 2;
+    if (h.at(5) != 1) // little-endian only
+        return -1;
+    qint64 off;
+    if (is64)
+        off = qint64(qFromLittleEndian<quint64>(h.constData() + 0x28))
+            + qint64(qFromLittleEndian<quint16>(h.constData() + 0x3A)) * qFromLittleEndian<quint16>(h.constData() + 0x3C);
+    else
+        off = qint64(qFromLittleEndian<quint32>(h.constData() + 0x20))
+            + qint64(qFromLittleEndian<quint16>(h.constData() + 0x2E)) * qFromLittleEndian<quint16>(h.constData() + 0x30);
+    if (off <= 0 || off >= f.size() || !f.seek(off) || f.read(4) != "hsqs")
+        return -1;
+    return off;
+}
+
+QByteArray runForBytes(const QString &program, const QStringList &args, int timeoutMs = 15000)
+{
+    QProcess p;
+    p.setStandardErrorFile(QProcess::nullDevice());
+    p.start(program, args);
+    if (!p.waitForFinished(timeoutMs)) {
+        p.kill();
+        p.waitForFinished(1000);
+        return {};
+    }
+    return p.exitCode() == 0 ? p.readAllStandardOutput() : QByteArray();
+}
+
+// The app's icon, read with unsquashfs (squashfs-tools) without running the AppImage:
+// its .DirIcon, or failing that an image at the top of it.
+QImage appImageIcon(const QString &path, int size)
+{
+    static const QString tool = QStandardPaths::findExecutable(QStringLiteral("unsquashfs"));
+    if (tool.isEmpty())
+        return {};
+    const qint64 off = appImageOffset(path);
+    if (off < 0)
+        return {};
+    const QStringList base{ QStringLiteral("-o"), QString::number(off) };
+    auto cat = [&](const QString &name) {
+        return runForBytes(tool, base + QStringList{ QStringLiteral("-cat"), path, name });
+    };
+    QImage img = decode(cat(QStringLiteral(".DirIcon")), size);
+    if (!img.isNull())
+        return img;
+    // List the top level and take the first image there.
+    const QString listing = QString::fromUtf8(runForBytes(tool, base + QStringList{ QStringLiteral("-l"), QStringLiteral("-max-depth"), QStringLiteral("1"), path }));
+    for (QString line : listing.split(QLatin1Char('\n'))) {
+        line = line.trimmed();
+        if (line.startsWith(QLatin1String("squashfs-root/")))
+            line = line.mid(14);
+        if (line.contains(QLatin1Char('/')))
+            continue;
+        if (line.endsWith(QLatin1String(".png"), Qt::CaseInsensitive) || line.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) {
+            img = decode(cat(line), size);
+            if (!img.isNull())
+                return img;
+        }
+    }
+    return {};
+}
+
+// ---------------------------------------------------------------- Android apps
+
+// The launcher icon at the highest density there is. (Apps with only an adaptive XML
+// icon, or with their resource names shortened, have no PNG to show.)
+QImage apkIcon(const QString &path, int size)
+{
+    static const QRegularExpression rx(QStringLiteral("^res/(mipmap|drawable)-([a-z]+dpi)[^/]*/(ic_launcher|ic_launcher_round|icon|app_icon)\\.(png|webp)$"));
+    static const QStringList density{ QStringLiteral("xxxhdpi"), QStringLiteral("xxhdpi"), QStringLiteral("xhdpi"),
+                                      QStringLiteral("hdpi"), QStringLiteral("mdpi"), QStringLiteral("ldpi") };
+    QString best;
+    int bestScore = -1;
+    for (const QString &n : listEntries(path, 20000)) {
+        const auto m = rx.match(n);
+        if (!m.hasMatch())
+            continue;
+        const int d = density.indexOf(m.captured(2));
+        const int score = (d < 0 ? 0 : (density.size() - d) * 10) + (m.captured(3) == QLatin1String("ic_launcher") ? 2 : 1);
+        if (score > bestScore) {
+            bestScore = score;
+            best = n;
+        }
+    }
+    if (best.isEmpty())
+        return {};
+    return decode(readEntry(path, [&](const QString &x) { return x == best; }), size);
+}
+
+// ---------------------------------------------------------------- e-books
+
+// FictionBook: the cover is a base64 <binary> the <coverpage> points at.
+QImage fb2Cover(const QString &path, int size)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly) || f.size() > 64 * 1024 * 1024)
+        return {};
+    const QByteArray d = f.readAll();
+    const int cp = d.indexOf("<coverpage");
+    if (cp < 0)
+        return {};
+    static const QRegularExpression href(QStringLiteral("href\\s*=\\s*\"#([^\"]+)\""));
+    const auto m = href.match(QString::fromUtf8(d.mid(cp, 1024)));
+    if (!m.hasMatch())
+        return {};
+    const QByteArray id = m.captured(1).toUtf8();
+    for (int at = d.indexOf("<binary"); at >= 0; at = d.indexOf("<binary", at + 7)) {
+        const int close = d.indexOf('>', at);
+        if (close < 0)
+            break;
+        const QByteArray tag = d.mid(at, close - at);
+        if (!tag.contains("id=\"" + id + "\"") && !tag.contains("id='" + id + "'"))
+            continue;
+        const int end = d.indexOf("</binary>", close);
+        if (end < 0)
+            break;
+        return decode(QByteArray::fromBase64(d.mid(close + 1, end - close - 1).simplified().replace(' ', "")), size);
+    }
+    return {};
+}
+
+// Kindle (mobi / azw / azw3): a Palm database whose first record holds the MOBI header;
+// its EXTH metadata says which image record is the cover.
+QImage mobiCover(const QString &path, int size)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    const QByteArray pdb = f.read(78);
+    if (pdb.size() < 78 || (pdb.mid(60, 8) != "BOOKMOBI" && pdb.mid(60, 8) != "TEXtREAd"))
+        return {};
+    const int count = qFromBigEndian<quint16>(pdb.constData() + 76);
+    if (count < 2 || count > 65000)
+        return {};
+    const QByteArray table = f.read(qint64(count) * 8);
+    if (table.size() < count * 8)
+        return {};
+    auto recStart = [&](int i) { return qint64(qFromBigEndian<quint32>(table.constData() + i * 8)); };
+    auto record = [&](int i) -> QByteArray {
+        if (i < 0 || i >= count)
+            return {};
+        const qint64 a = recStart(i), b = i + 1 < count ? recStart(i + 1) : f.size();
+        if (b <= a || b - a > 32 * 1024 * 1024 || !f.seek(a))
+            return {};
+        return f.read(b - a);
+    };
+    const QByteArray r0 = record(0);
+    if (r0.size() < 0x84 || r0.mid(16, 4) != "MOBI")
+        return {};
+    const quint32 mobiLen = qFromBigEndian<quint32>(r0.constData() + 20);
+    const quint32 firstImage = qFromBigEndian<quint32>(r0.constData() + 16 + 0x5C);
+    const bool hasExth = qFromBigEndian<quint32>(r0.constData() + 16 + 0x70) & 0x40;
+    const qint64 exth = 16 + qint64(mobiLen);
+    if (!hasExth || exth + 12 > r0.size() || r0.mid(exth, 4) != "EXTH")
+        return {};
+    const quint32 n = qFromBigEndian<quint32>(r0.constData() + exth + 8);
+    qint64 at = exth + 12;
+    qint64 cover = -1, thumb = -1;
+    for (quint32 i = 0; i < n && at + 8 <= r0.size(); ++i) {
+        const quint32 type = qFromBigEndian<quint32>(r0.constData() + at);
+        const quint32 len = qFromBigEndian<quint32>(r0.constData() + at + 4);
+        if (len < 8 || at + len > r0.size())
+            break;
+        if ((type == 201 || type == 202) && len >= 12) {
+            const quint32 v = qFromBigEndian<quint32>(r0.constData() + at + 8);
+            if (v != 0xFFFFFFFF)
+                (type == 201 ? cover : thumb) = v;
+        }
+        at += len;
+    }
+    for (qint64 off : { cover, thumb }) {
+        if (off < 0)
+            continue;
+        const QImage img = decode(record(int(firstImage + off)), size);
+        if (!img.isNull())
+            return img;
     }
     return {};
 }
@@ -551,6 +836,14 @@ QImage make(const QString &path, const QMimeType &mime, int size)
         return fontCard(path, size);
     if (is({ "blend" }))
         return blendPreview(path, size);
+    if (is({ "appimage" }) || m == QLatin1String("application/vnd.appimage") || m == QLatin1String("application/x-iso9660-appimage"))
+        return appImageIcon(path, size);
+    if (is({ "apk", "xapk" }) || m == QLatin1String("application/vnd.android.package-archive"))
+        return apkIcon(path, size);
+    if (is({ "fb2" }) || m == QLatin1String("application/x-fictionbook+xml"))
+        return fb2Cover(path, size);
+    if (is({ "mobi", "azw", "azw3", "prc" }) || m == QLatin1String("application/x-mobipocket-ebook"))
+        return mobiCover(path, size);
     return {};
 }
 

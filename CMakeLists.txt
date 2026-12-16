@@ -64,6 +64,8 @@ set(KANSIO_QML
     PickerBar.qml
     PermissionsDialog.qml
     ChecksumCard.qml
+    ArchiveCard.qml
+    ArchiveRow.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)

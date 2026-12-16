@@ -13,44 +13,7 @@
 
 namespace {
 
-// Natural, case-insensitive compare ("file2" < "file10") that doesn't depend on
-// the locale (QCollator's numeric mode silently stops working under LANG=C).
-int naturalCompare(const QString &a, const QString &b)
-{
-    const int na = a.size(), nb = b.size();
-    int i = 0, j = 0;
-    while (i < na && j < nb) {
-        const QChar ca = a.at(i), cb = b.at(j);
-        if (ca.isDigit() && cb.isDigit()) {
-            // Compare whole digit runs as numbers: skip leading zeros, then length, then digits.
-            int si = i, sj = j;
-            while (si < na && a.at(si) == QLatin1Char('0')) ++si;
-            while (sj < nb && b.at(sj) == QLatin1Char('0')) ++sj;
-            int ei = si, ej = sj;
-            while (ei < na && a.at(ei).isDigit()) ++ei;
-            while (ej < nb && b.at(ej).isDigit()) ++ej;
-            const int la = ei - si, lb = ej - sj;
-            if (la != lb)
-                return la < lb ? -1 : 1;
-            for (int k = 0; k < la; ++k) {
-                const QChar x = a.at(si + k), y = b.at(sj + k);
-                if (x != y)
-                    return x < y ? -1 : 1;
-            }
-            i = ei;
-            j = ej;
-            continue;
-        }
-        const QChar fa = ca.toCaseFolded(), fb = cb.toCaseFolded();
-        if (fa != fb)
-            return fa < fb ? -1 : 1;
-        ++i;
-        ++j;
-    }
-    if (i < na) return 1;
-    if (j < nb) return -1;
-    return 0;
-}
+int naturalCompare(const QString &a, const QString &b) { return FsHelper::naturalCompare(a, b); }
 
 int countChildren(const QString &dirPath)
 {

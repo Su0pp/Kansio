@@ -18,6 +18,13 @@
 #include <QStringDecoder>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QSet>
+#include <QRegularExpression>
+#include <functional>
+#include <map>
+#include <memory>
+
+#include <archive.h>
+#include <archive_entry.h>
 
 #include <dirent.h>
 #include <unistd.h>
@@ -67,6 +74,148 @@ QString groupName(gid_t g)
 // The start of a file, if it's text. Known text types always qualify; anything
 // else that isn't obviously media/binary is sniffed (UTF-8, no NUL bytes), so
 // config files, logs, scripts and source files with odd extensions all show.
+// ---------------------------------------------------------------- archive contents
+
+bool isArchiveName(const QString &name)
+{
+    static const QRegularExpression rx(QStringLiteral(
+        "\\.(zip|7z|rar|tar|tgz|tbz2?|txz|tzst|tlz|tar\\.(gz|bz2|xz|zst|lz4|lzma|lz)|iso|jar|war|cab|deb|rpm|cpio|"
+        "apk|xapk|cbz|cbr|cb7|cbt|lha|lzh|ar|a|xar|pkg\\.tar\\.(zst|xz|gz))$"),
+        QRegularExpression::CaseInsensitiveOption);
+    return rx.match(name).hasMatch();
+}
+
+// What's inside an archive, as a tree flattened into rows (folders first, then files,
+// each level sorted naturally). Folders the archive doesn't list on their own are filled
+// in from the paths. Big compressed tars have to be read through to list them, so this
+// stops after a moment and says so.
+QVariantMap archiveContents(const QString &path)
+{
+    struct Node {
+        std::map<QString, std::unique_ptr<Node>> kids;
+        bool dir = false;
+        qint64 size = 0;
+        int files = 0;
+    };
+    QVariantMap out;
+    Node root;
+    root.dir = true;
+    int files = 0, folders = 0;
+    qint64 total = 0;
+    bool truncated = false, encrypted = false;
+
+    archive *a = archive_read_new();
+    archive_read_support_filter_all(a);
+    archive_read_support_format_all(a);
+    if (archive_read_open_filename(a, QFile::encodeName(path).constData(), 1 << 16) != ARCHIVE_OK) {
+        const QString err = QString::fromLocal8Bit(archive_error_string(a));
+        archive_read_free(a);
+        out["error"] = err.contains(QLatin1String("ncrypt")) ? QString() : err;
+        out["encrypted"] = err.contains(QLatin1String("ncrypt"));
+        return out;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    archive_entry *e;
+    int rc;
+    int seen = 0;
+    while ((rc = archive_read_next_header(a, &e)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
+        if (++seen > 20000 || timer.elapsed() > 1500) {
+            truncated = true;
+            break;
+        }
+        QString p = QString::fromUtf8(archive_entry_pathname_utf8(e) ? archive_entry_pathname_utf8(e)
+                                                                     : archive_entry_pathname(e));
+        while (p.startsWith(QLatin1String("./")))
+            p = p.mid(2);
+        while (p.startsWith(QLatin1Char('/')))
+            p = p.mid(1);
+        if (p.endsWith(QLatin1Char('/')))
+            p.chop(1);
+        if (archive_entry_is_encrypted(e))
+            encrypted = true;
+        const bool isDir = archive_entry_filetype(e) == AE_IFDIR;
+        const qint64 sz = isDir ? 0 : std::max<qint64>(0, archive_entry_size(e));
+        archive_read_data_skip(a);
+        if (p.isEmpty())
+            continue;
+        const QStringList parts = p.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        Node *n = &root;
+        for (int i = 0; i < parts.size(); ++i) {
+            auto &slot = n->kids[parts.at(i)];
+            const bool last = i == parts.size() - 1;
+            if (!slot) {
+                slot = std::make_unique<Node>();
+                slot->dir = !last || isDir;
+                if (slot->dir) ++folders;
+            }
+            n = slot.get();
+            if (!last) {
+                if (!n->dir) { n->dir = true; ++folders; }
+            }
+        }
+        if (!isDir && !n->dir) {
+            n->size = sz;
+            ++files;
+            total += sz;
+        }
+    }
+    if (rc == ARCHIVE_FATAL) {
+        const QString err = QString::fromLocal8Bit(archive_error_string(a));
+        if (err.contains(QLatin1String("ncrypt")))
+            encrypted = true;
+        else if (files == 0 && folders == 0)
+            out["error"] = err;
+        else
+            truncated = true;
+    }
+    archive_read_free(a);
+
+    // Folder sizes and file counts, then rows
+    std::function<void(Node *)> sum = [&](Node *n) {
+        for (auto &[name, k] : n->kids) {
+            if (k->dir) {
+                sum(k.get());
+                n->size += k->size;
+                n->files += k->files;
+            } else {
+                n->size += k->size;
+                ++n->files;
+            }
+        }
+    };
+    sum(&root);
+    QVariantList rows;
+    constexpr int maxRows = 2000;
+    std::function<void(Node *, int)> walk = [&](Node *n, int depth) {
+        std::vector<std::pair<QString, Node *>> kids;
+        for (auto &[name, k] : n->kids)
+            kids.emplace_back(name, k.get());
+        std::sort(kids.begin(), kids.end(), [&](const auto &x, const auto &y) {
+            if (x.second->dir != y.second->dir)
+                return x.second->dir;
+            return FsHelper::naturalCompare(x.first, y.first) < 0;
+        });
+        for (const auto &[name, k] : kids) {
+            if (rows.size() >= maxRows)
+                return;
+            rows << QVariantMap{ {"name", name}, {"depth", depth}, {"dir", k->dir},
+                                 {"size", k->size}, {"files", k->files} };
+            if (k->dir)
+                walk(k, depth + 1);
+        }
+    };
+    walk(&root, 0);
+    out["rows"] = rows;
+    out["rowsCut"] = rows.size() >= maxRows;
+    out["files"] = files;
+    out["folders"] = folders;
+    out["total"] = total;
+    out["truncated"] = truncated;
+    out["encrypted"] = encrypted;
+    return out;
+}
+
 QString textPreview(const QString &path, const QMimeType &mime, qint64 size, bool *truncated)
 {
     const QString n = mime.name();
@@ -497,6 +646,14 @@ void FileInfoLoader::load()
                     if (!stale())
                         post(info, false);
                     info["media"] = probeMedia(p);
+                }
+                if (isArchiveName(fi.fileName()) && !FsHelper::isSlowFs(p)) {
+                    if (!stale())
+                        post(info, false);
+                    const QVariantMap contents = archiveContents(p);
+                    // Not really an archive (a raw disk image, say): no card at all.
+                    if (!contents.contains(QStringLiteral("error")) || !contents.value(QStringLiteral("rows")).toList().isEmpty())
+                        info["archive"] = contents;
                 }
                 bool truncated = false;
                 const QString text = textPreview(p, mime, fi.size(), &truncated);

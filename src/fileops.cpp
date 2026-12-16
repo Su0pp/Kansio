@@ -8,11 +8,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QMap>
 #include <QMimeData>
 #include <QProcess>
 #include <dirent.h>
 #include <QRegularExpression>
 #include <QPointer>
+#include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QUrl>
@@ -21,6 +23,7 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -785,6 +788,45 @@ bool looksLikePassphraseError(const QString &e)
         || l.contains(QLatin1String("password")) || l.contains(QLatin1String("decrypt"));
 }
 
+// 7-Zip's command-line program, under any of its names (7zip ships 7z and 7zz, p7zip 7z/7za).
+QString find7z()
+{
+    for (const char *n : { "7zz", "7z", "7za" }) {
+        const QString exe = QStandardPaths::findExecutable(QLatin1String(n));
+        if (!exe.isEmpty())
+            return exe;
+    }
+    return {};
+}
+
+bool is7zFile(const QString &path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) && f.read(6) == QByteArray("7z\xBC\xAF\x27\x1C", 6);
+}
+
+// The last thing 7-Zip complained about, for the error list.
+QString sevenZipError(const QString &output)
+{
+    QStringList lines;
+    for (QString l : output.split(QLatin1Char('\n'))) {
+        l.remove(QLatin1Char('\b'));
+        l = l.trimmed();
+        if (!l.isEmpty() && !l.endsWith(QLatin1Char('%')) && !l.contains(QRegularExpression(QStringLiteral("^\\d+%"))))
+            lines << l;
+    }
+    for (int i = 0; i < lines.size(); ++i) {
+        if (lines.at(i).startsWith(QLatin1String("ERROR"))) {
+            QString msg = lines.at(i).section(QLatin1Char(':'), 1).trimmed();
+            if ((msg.isEmpty() || msg.contains(QLatin1Char('/'))) && i + 1 < lines.size())
+                msg = lines.at(i + 1);
+            if (!msg.isEmpty())
+                return msg;
+        }
+    }
+    return QStringLiteral("7-Zip couldn't do it");
+}
+
 QString archiveBaseName(const QString &path)
 {
     const QString n = QFileInfo(path).fileName();
@@ -799,6 +841,46 @@ QString archiveBaseName(const QString &path)
 
 } // namespace
 
+bool FileJob::planExtract(const QString &archivePath, const QSet<QString> &roots, bool rootIsDir,
+                          qint64 total, int entries, ExtractPlan &plan)
+{
+    // One top-level item lands directly in dest, anything else gets its own folder named
+    // after the archive. If that name is taken, ask like a copy would: merge into it (files
+    // inside that already exist are asked about one by one), keep both (a " (2)" name), or
+    // skip the archive.
+    plan.single = roots.size() == 1 && !forceFolder;
+    plan.topName = plan.single ? *roots.cbegin() : archiveBaseName(archivePath);
+    plan.topIsDir = plan.single ? rootIsDir : true;
+    plan.topTarget = joinPath(dest, plan.topName);
+    plan.merging = false;
+    if (!lexists(plan.topTarget))
+        return true;
+    const bool dstDir = isRealDir(plan.topTarget);
+    const int cat = (plan.topIsDir && dstDir) ? 1 : (plan.topIsDir != dstDir) ? 2 : 0;
+    const QFileInfo di(plan.topTarget), ai(archivePath);
+    const int a = askConflictInfo({
+        {"name", plan.topName}, {"source", archivePath}, {"target", plan.topTarget},
+        {"folder", folderName(dest)}, {"srcIsDir", plan.topIsDir}, {"dstIsDir", dstDir},
+        {"srcSize", plan.topIsDir ? qint64(0) : total}, {"dstSize", di.size()},
+        {"srcModified", ai.lastModified().toMSecsSinceEpoch()},
+        {"dstModified", di.lastModified().toMSecsSinceEpoch()},
+        {"mismatch", cat == 2},
+    }, cat);
+    if (a == CancelJob)
+        return false;
+    if (a == Skip) {
+        m_doneBytes += total;
+        m_doneItems += entries;
+        return false;
+    }
+    if (a == KeepBoth)
+        plan.topTarget = uniquePath(dest, plan.topName, plan.topIsDir, false);
+    else if (plan.topIsDir && dstDir)
+        plan.merging = true;
+    // Replace on a single file: it's written over (libarchive unlinks it first).
+    return true;
+}
+
 bool FileJob::extractOne(const QString &archivePath)
 {
     // Pass 1: what's inside (top-level names, total size, encryption)
@@ -809,6 +891,13 @@ bool FileJob::extractOne(const QString &archivePath)
     {
         ReadArchive r(archivePath, passphrase);
         if (!r.a) {
+            if (is7zFile(archivePath) && looksLikePassphraseError(r.err)) {
+                if (passphrase.isEmpty()) {
+                    needsPassphrase = true;
+                    return false;
+                }
+                return extract7z(archivePath);
+            }
             addError(archivePath, r.err.isEmpty() ? QStringLiteral("Not an archive Kansio can open") : r.err);
             return false;
         }
@@ -817,6 +906,15 @@ bool FileJob::extractOne(const QString &archivePath)
         while ((rc = archive_read_next_header(r.a, &e)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
             if (m_cancel)
                 return false;
+            if (archive_entry_is_encrypted(e)) {
+                if (passphrase.isEmpty()) {
+                    needsPassphrase = true;
+                    return false;
+                }
+                // libarchive decrypts zip and rar, but not 7z.
+                if (archive_format(r.a) == ARCHIVE_FORMAT_7ZIP)
+                    return extract7z(archivePath);
+            }
             const QString p = cleanEntryPath(archive_entry_pathname(e));
             if (p.isEmpty())
                 continue;
@@ -826,15 +924,14 @@ bool FileJob::extractOne(const QString &archivePath)
                 rootIsDir = true;
             total += std::max<qint64>(0, archive_entry_size(e));
             ++entries;
-            if (archive_entry_is_encrypted(e) && passphrase.isEmpty()) {
-                needsPassphrase = true;
-                return false;
-            }
             archive_read_data_skip(r.a);
         }
         if (rc == ARCHIVE_FATAL) {
             const QString err = QString::fromLocal8Bit(archive_error_string(r.a));
             if (looksLikePassphraseError(err)) {
+                // A 7z with encrypted names stops right at the start.
+                if (!passphrase.isEmpty() && is7zFile(archivePath))
+                    return extract7z(archivePath);
                 needsPassphrase = true;
                 return false;
             }
@@ -849,40 +946,13 @@ bool FileJob::extractOne(const QString &archivePath)
     m_totalBytes += total;
     m_totalItems += entries;
 
-    // Where it goes: one top-level item lands directly in dest, anything else gets its own
-    // folder named after the archive. If that name is taken, ask like a copy would:
-    // merge into it (files inside that already exist are asked about one by one),
-    // keep both (a " (2)" name), or skip the archive.
-    const bool single = roots.size() == 1 && !forceFolder;
-    const QString topName = single ? *roots.cbegin() : archiveBaseName(archivePath);
-    const bool topIsDir = single ? rootIsDir : true;
-    QString topTarget = joinPath(dest, topName);
-    bool merging = false;
-    if (lexists(topTarget)) {
-        const bool dstDir = isRealDir(topTarget);
-        const int cat = (topIsDir && dstDir) ? 1 : (topIsDir != dstDir) ? 2 : 0;
-        const QFileInfo di(topTarget), ai(archivePath);
-        const int a = askConflictInfo({
-            {"name", topName}, {"source", archivePath}, {"target", topTarget},
-            {"folder", folderName(dest)}, {"srcIsDir", topIsDir}, {"dstIsDir", dstDir},
-            {"srcSize", topIsDir ? qint64(0) : total}, {"dstSize", di.size()},
-            {"srcModified", ai.lastModified().toMSecsSinceEpoch()},
-            {"dstModified", di.lastModified().toMSecsSinceEpoch()},
-            {"mismatch", cat == 2},
-        }, cat);
-        if (a == CancelJob)
-            return false;
-        if (a == Skip) {
-            m_doneBytes += total;
-            m_doneItems += entries;
-            return false;
-        }
-        if (a == KeepBoth)
-            topTarget = uniquePath(dest, topName, topIsDir, false);
-        else if (topIsDir && dstDir)
-            merging = true;
-        // Replace on a single file: libarchive overwrites it (ARCHIVE_EXTRACT_UNLINK).
-    }
+    ExtractPlan plan;
+    if (!planExtract(archivePath, roots, rootIsDir, total, entries, plan))
+        return false;
+    const bool single = plan.single;
+    const bool merging = plan.merging;
+    const QString topTarget = plan.topTarget;
+    const QString topName = plan.topName;
     const QString renameFrom = single ? topName : QString();
     const QString renameTo = single ? QFileInfo(topTarget).fileName() : QString();
     const QString prefix = single ? dest : topTarget;
@@ -1045,6 +1115,203 @@ bool FileJob::extractOne(const QString &archivePath)
     return true;
 }
 
+int FileJob::run7z(const QStringList &args, const QString &workDir, int passphraseCopies, qint64 weight,
+                   const QString &label, QString *output)
+{
+    QProcess p;
+    p.setWorkingDirectory(workDir);
+    p.setProcessChannelMode(QProcess::MergedChannels);
+    p.start(find7z(), args);
+    if (!p.waitForStarted(5000)) {
+        *output = QStringLiteral("ERROR: Couldn't start 7-Zip");
+        return 2;
+    }
+    // The passphrase goes in on stdin (7-Zip asks for it), never on the command line where
+    // other programs could see it. Creating an archive asks twice (enter, then confirm).
+    const QByteArray pw = passphrase.toUtf8() + '\n';
+    for (int i = 0; i < passphraseCopies; ++i)
+        p.write(pw);
+    p.closeWriteChannel();
+
+    static const QRegularExpression pct(QStringLiteral("(\\d+)%"));
+    const qint64 base = m_doneBytes;
+    QByteArray all;
+    while (!p.waitForFinished(100)) {
+        if (p.state() == QProcess::NotRunning)
+            break;
+        if (m_cancel) {
+            p.kill();
+            p.waitForFinished(3000);
+            return -1;
+        }
+        const QByteArray chunk = p.readAll();
+        if (chunk.isEmpty())
+            continue;
+        all += chunk;
+        // Progress is redrawn in place ("  42% 3 - name"); take the latest figure.
+        int last = -1;
+        auto it = pct.globalMatch(QString::fromLocal8Bit(chunk));
+        while (it.hasNext())
+            last = it.next().captured(1).toInt();
+        if (last >= 0) {
+            m_doneBytes = base + weight * std::min(last, 100) / 100;
+            tick(label);
+        }
+    }
+    all += p.readAll();
+    *output = QString::fromLocal8Bit(all);
+    if (m_cancel)
+        return -1;
+    if (p.exitStatus() != QProcess::NormalExit)
+        return 2;
+    m_doneBytes = base + weight;
+    tick(label);
+    return p.exitCode();
+}
+
+bool FileJob::mergeMove(const QString &from, const QString &to, const QString &archivePath, QStringList &madeHere)
+{
+    const QStringList names = QDir(from).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const QString &name : names) {
+        if (m_cancel)
+            return false;
+        const QString src = joinPath(from, name);
+        QString dst = joinPath(to, name);
+        const bool srcDir = isRealDir(src);
+        bool replacing = false;
+        if (lexists(dst)) {
+            const bool dstDir = isRealDir(dst);
+            if (srcDir && dstDir) {
+                // Folder already there: its contents are merged.
+                if (!mergeMove(src, dst, archivePath, madeHere))
+                    return false;
+                continue;
+            }
+            const int cat = (srcDir != dstDir) ? 2 : 0;
+            const QFileInfo si(src), di(dst);
+            const int a = askConflictInfo({
+                {"name", name}, {"source", archivePath}, {"target", dst},
+                {"folder", folderName(to)}, {"srcIsDir", srcDir}, {"dstIsDir", dstDir},
+                {"srcSize", si.size()}, {"dstSize", di.size()},
+                {"srcModified", si.lastModified().toMSecsSinceEpoch()},
+                {"dstModified", di.lastModified().toMSecsSinceEpoch()},
+                {"mismatch", cat == 2},
+            }, cat);
+            if (a == CancelJob)
+                return false;
+            if (a == Skip)
+                continue;
+            if (a == KeepBoth) {
+                dst = uniquePath(to, name, srcDir, false);
+            } else {
+                replacing = true;
+                // rename() replaces a file by itself; a folder on either side has to go first.
+                if (srcDir || dstDir)
+                    removeRecursive(dst);
+            }
+        }
+        if (::rename(enc(src).constData(), enc(dst).constData()) != 0) {
+            addError(dst, errnoText(errno));
+            continue;
+        }
+        if (!replacing)
+            madeHere << dst;
+    }
+    return true;
+}
+
+bool FileJob::extract7z(const QString &archivePath)
+{
+    if (find7z().isEmpty()) {
+        addError(archivePath, QStringLiteral("Password-protected 7z archives need 7-Zip (the 7zip package)"));
+        return false;
+    }
+    // A hidden folder next to where things end up, so putting them in place is a rename.
+    // Its name carries this process's id: one left behind by a Kansio that was killed or
+    // crashed mid-way is cleared out here the next time.
+    static const QRegularExpression leftover(QStringLiteral("^\\.kansio-unpack-(\\d+)-[0-9a-z]+$"));
+    for (const QString &n : QDir(dest).entryList({ QStringLiteral(".kansio-unpack-*") }, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot)) {
+        const auto m = leftover.match(n);
+        const pid_t pid = m.hasMatch() ? pid_t(m.captured(1).toLongLong()) : 0;
+        if (pid > 0 && pid != ::getpid() && ::kill(pid, 0) != 0 && errno == ESRCH)
+            removeRecursive(joinPath(dest, n));
+    }
+    QString staging;
+    for (int i = 0; i < 50 && staging.isEmpty(); ++i) {
+        const QString candidate = joinPath(dest, QStringLiteral(".kansio-unpack-%1-%2").arg(::getpid())
+                                                     .arg(QString::number(QRandomGenerator::global()->generate(), 36)));
+        if (::mkdir(enc(candidate).constData(), 0700) == 0)
+            staging = candidate;
+        else if (errno != EEXIST)
+            break;
+    }
+    if (staging.isEmpty()) {
+        addError(archivePath, errnoText(errno));
+        return false;
+    }
+    const QString label = QFileInfo(archivePath).fileName();
+    const qint64 weight = std::max<qint64>(1, QFileInfo(archivePath).size());
+    m_totalBytes += weight;
+    QString out;
+    const int code = run7z({ QStringLiteral("x"), QStringLiteral("-y"), QStringLiteral("-bso0"), QStringLiteral("-bse1"),
+                             QStringLiteral("-bsp1"), QStringLiteral("-o") + staging, QStringLiteral("--"), archivePath },
+                           dest, 1, weight, label, &out);
+    if (code != 0 && code != 1) {
+        removeRecursive(staging);
+        if (code == -1)
+            return false;
+        if (out.contains(QLatin1String("Wrong password"), Qt::CaseInsensitive))
+            needsPassphrase = true;
+        else
+            addError(archivePath, sevenZipError(out));
+        return false;
+    }
+
+    // What came out, then the same placing as any other archive
+    const QStringList top = QDir(staging).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    if (top.isEmpty()) {
+        removeRecursive(staging);
+        addError(archivePath, QStringLiteral("The archive is empty"));
+        return false;
+    }
+    const Size size = measure(staging);
+    m_totalItems += size.items;
+    const QSet<QString> roots(top.cbegin(), top.cend());
+    const bool rootIsDir = top.size() > 1 || isRealDir(joinPath(staging, top.first()));
+    ExtractPlan plan;
+    if (!planExtract(archivePath, roots, rootIsDir, 0, size.items, plan)) {
+        removeRecursive(staging);
+        return false;
+    }
+    const QString from = plan.single ? joinPath(staging, plan.topName) : staging;
+    QStringList madeHere;
+    bool ok = true;
+    if (plan.merging) {
+        ok = mergeMove(from, plan.topTarget, archivePath, madeHere);
+    } else {
+        if (lexists(plan.topTarget) && (isRealDir(plan.topTarget) || isRealDir(from)))
+            removeRecursive(plan.topTarget); // Replace where a folder is involved
+        if (::rename(enc(from).constData(), enc(plan.topTarget).constData()) != 0) {
+            addError(archivePath, errnoText(errno));
+            ok = false;
+        } else if (!plan.single) {
+            ::chmod(enc(plan.topTarget).constData(), 0755); // was the private staging folder
+        }
+    }
+    if (lexists(staging))
+        removeRecursive(staging);
+    m_doneItems += size.items;
+    if (!ok || m_cancel) {
+        for (auto it = madeHere.crbegin(); it != madeHere.crend(); ++it)
+            removeRecursive(*it);
+        return false;
+    }
+    created << plan.topTarget;
+    if (!plan.merging)
+        undoable << plan.topTarget;
+    return true;
+}
+
 void FileJob::runExtract()
 {
     for (const QString &a : sources) {
@@ -1070,6 +1337,53 @@ void FileJob::runCompress()
     if (lexists(target))
         target = uniquePath(dest, archiveName + ext, false, false);
     const QString tmp = target + QStringLiteral(".kansio-part");
+
+    // libarchive can't encrypt 7z: 7-Zip does those.
+    if (archiveFormat == QLatin1String("7z") && !passphrase.isEmpty()) {
+        if (find7z().isEmpty()) {
+            addError(target, QStringLiteral("Password-protected 7z archives need 7-Zip (the 7zip package)"));
+            return;
+        }
+        // Grouped by folder, since 7-Zip stores names relative to where it runs.
+        QMap<QString, QStringList> groups;
+        QMap<QString, qint64> groupBytes;
+        for (const QString &s : std::as_const(sources)) {
+            const QFileInfo fi(s);
+            groups[fi.absolutePath()] << fi.fileName();
+            groupBytes[fi.absolutePath()] += measure(s).bytes;
+        }
+        int run = 0;
+        for (auto it = groups.cbegin(); it != groups.cend(); ++it, ++run) {
+            QStringList args{ QStringLiteral("a"), QStringLiteral("-t7z"),
+                              hideNames ? QStringLiteral("-mhe=on") : QStringLiteral("-mhe=off"),
+                              QStringLiteral("-snl"), QStringLiteral("-spd"), QStringLiteral("-bso0"),
+                              QStringLiteral("-bse1"), QStringLiteral("-bsp1"), QStringLiteral("-p"), tmp,
+                              QStringLiteral("--") };
+            args << it.value();
+            QString out;
+            // Adding to the archive made by an earlier group asks for its password first.
+            const int code = run7z(args, it.key(), run == 0 ? 2 : 3, groupBytes.value(it.key()),
+                                   QFileInfo(target).fileName(), &out);
+            if (code != 0 && code != 1) {
+                if (code != -1)
+                    addError(target, sevenZipError(out));
+                QFile::remove(tmp);
+                return;
+            }
+            if (code == 1)
+                addError(target, QStringLiteral("Some files couldn't be read: ") + sevenZipError(out));
+        }
+        m_doneItems = m_totalItems;
+        if (::rename(enc(tmp).constData(), enc(target).constData()) != 0) {
+            addError(target, errnoText(errno));
+            QFile::remove(tmp);
+            return;
+        }
+        created << target;
+        undoable << target;
+        doneCount = sources.size();
+        return;
+    }
 
     archive *a = archive_write_new();
     int rc = ARCHIVE_OK;
@@ -1589,6 +1903,11 @@ int FileOps::emptyTrash()
     return start(job, QStringLiteral("Emptying the Trash"));
 }
 
+bool FileOps::has7z() const
+{
+    return !find7z().isEmpty();
+}
+
 bool FileOps::isArchive(const QString &path) const
 {
     static const QStringList exts{".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz",
@@ -1616,7 +1935,7 @@ int FileOps::extract(const QStringList &archives, const QString &destDir, bool i
 }
 
 int FileOps::compress(const QStringList &paths, const QString &destDir, const QString &name,
-                      const QString &format, const QString &passphrase)
+                      const QString &format, const QString &passphrase, bool hideNames)
 {
     if (paths.isEmpty() || name.trimmed().isEmpty())
         return -1;
@@ -1626,6 +1945,7 @@ int FileOps::compress(const QStringList &paths, const QString &destDir, const QS
     job->archiveName = name.trimmed();
     job->archiveFormat = format;
     job->passphrase = passphrase;
+    job->hideNames = hideNames;
     return start(job, QStringLiteral("Compressing %1").arg(describe(paths)));
 }
 

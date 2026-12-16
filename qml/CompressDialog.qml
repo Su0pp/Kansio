@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Kansio
 
-// Compress…: archive name, format, optional password (zip).
+// Compress…: archive name, format, optional password (zip, and 7z when 7-Zip is installed).
 Popup {
     id: root
 
@@ -10,6 +10,12 @@ Popup {
     property string destDir
     property string format: String(Fs.setting("archive/format", "zip"))
     property bool usePassword: false
+    property bool showPassword: false
+    property bool hideNames: String(Fs.setting("archive/hideNames", "true")) !== "false"
+    property bool have7z: false
+    readonly property bool passwordFormat: format === "zip" || format === "7z"
+    readonly property bool canPassword: format === "zip" || (format === "7z" && have7z)
+    readonly property bool withPassword: canPassword && usePassword
 
     readonly property var formats: [
         { id: "zip", label: ".zip", hint: "Opens everywhere" },
@@ -26,6 +32,8 @@ Popup {
                                            : Fs.displayName(dest) === "Home" ? "Archive" : Fs.displayName(dest)
         passField.text = ""
         usePassword = false
+        showPassword = false
+        have7z = FileOps.has7z()
         open()
         nameField.forceActiveFocus()
         nameField.selectAll()
@@ -34,7 +42,8 @@ Popup {
         const name = nameField.text.trim()
         if (!name.length) return
         Fs.setSetting("archive/format", format)
-        FileOps.compress(paths, destDir, name, format, format === "zip" && usePassword ? passField.text : "")
+        if (format === "7z") Fs.setSetting("archive/hideNames", hideNames ? "true" : "false")
+        FileOps.compress(paths, destDir, name, format, withPassword ? passField.text : "", hideNames)
         close()
     }
 
@@ -157,36 +166,65 @@ Popup {
             }
         }
 
-        // Password (zip only: AES-256)
-        Item {
-            visible: root.format === "zip"
-            width: parent.width
-            height: 32
-            Row {
+        // Password (AES-256): zip by itself, 7z through 7-Zip
+        component CheckRow: Item {
+            id: cr
+            property string label
+            property string note
+            property bool checked: false
+            signal toggled
+            width: parent ? parent.width : 0
+            height: Math.max(32, crCol.implicitHeight + 6)
+            opacity: enabled ? 1 : 0.5
+            Text {
+                id: crBox
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 10
+                text: cr.checked && cr.enabled ? Icons.checkOn : Icons.checkOff
+                font.family: Theme.iconFont
+                font.pixelSize: 20
+                color: cr.checked && cr.enabled ? Theme.primary : Theme.outline
+            }
+            Column {
+                id: crCol
+                anchors.left: crBox.right
+                anchors.leftMargin: 10
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
                 Text {
-                    text: root.usePassword ? Icons.checkOn : Icons.checkOff
-                    font.family: Theme.iconFont
-                    font.pixelSize: 20
-                    color: root.usePassword ? Theme.primary : Theme.outline
-                }
-                Text {
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "Protect with a password (AES-256)"
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: cr.label
                     font.family: Theme.font
                     font.pixelSize: Theme.textMd
                     color: Theme.textColor
                 }
+                Text {
+                    visible: cr.note.length > 0
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    text: cr.note
+                    font.family: Theme.font
+                    font.pixelSize: 11
+                    color: Theme.textVariant
+                }
             }
             MouseArea {
                 anchors.fill: parent
+                enabled: cr.enabled
                 cursorShape: Qt.PointingHandCursor
-                onClicked: { root.usePassword = !root.usePassword; if (root.usePassword) passField.forceActiveFocus() }
+                onClicked: cr.toggled()
             }
         }
+        CheckRow {
+            visible: root.passwordFormat
+            enabled: root.canPassword
+            label: "Protect with a password (AES-256)"
+            note: root.canPassword ? "" : "Needs 7-Zip for .7z (the 7zip package)"
+            checked: root.usePassword
+            onToggled: { root.usePassword = !root.usePassword; if (root.usePassword) passField.forceActiveFocus() }
+        }
         Rectangle {
-            visible: root.format === "zip" && root.usePassword
+            visible: root.withPassword
             width: parent.width
             height: 44
             radius: Theme.radiusLg
@@ -197,9 +235,9 @@ Popup {
                 id: passField
                 anchors.fill: parent
                 anchors.leftMargin: 16
-                anchors.rightMargin: 16
+                anchors.rightMargin: 48
                 verticalAlignment: TextInput.AlignVCenter
-                echoMode: TextInput.Password
+                echoMode: root.showPassword ? TextInput.Normal : TextInput.Password
                 passwordCharacter: "•"
                 font.family: Theme.font
                 font.pixelSize: Theme.textMd
@@ -214,8 +252,26 @@ Popup {
                     color: Theme.outline
                 }
             }
+            // A typo here would lock the archive for good: let it be checked.
+            IconButton {
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                size: 36
+                iconSize: 18
+                icon: root.showPassword ? Icons.eyeOff : Icons.eye
+                tip: root.showPassword ? "Hide password" : "Show password"
+                onClicked: root.showPassword = !root.showPassword
+            }
         }
 
+        CheckRow {
+            visible: root.format === "7z" && root.withPassword
+            label: "Hide the file names too"
+            note: "Without the password, nobody can see what's inside"
+            checked: root.hideNames
+            onToggled: root.hideNames = !root.hideNames
+        }
         Row {
             anchors.right: parent.right
             spacing: 8
@@ -223,7 +279,7 @@ Popup {
             M3Button {
                 style: "filled"
                 text: "Compress"
-                enabled: nameField.text.trim().length > 0 && !(root.format === "zip" && root.usePassword && !passField.text.length)
+                enabled: nameField.text.trim().length > 0 && !(root.withPassword && !passField.text.length)
                 onClicked: root.accept()
             }
         }

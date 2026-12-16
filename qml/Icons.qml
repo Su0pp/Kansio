@@ -17,6 +17,7 @@ QtObject {
     readonly property string list:        g(0xF0279)
     readonly property string eye:         g(0xF0208)
     readonly property string eyeOff:      g(0xF0209)
+    readonly property string codeTags:    g(0xF0174)
     readonly property string sort:        g(0xF04BA)
     readonly property string sortAsc:     g(0xF04BC)
     readonly property string sortDesc:    g(0xF04BD)

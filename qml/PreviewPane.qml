@@ -391,6 +391,12 @@ Rectangle {
                 }
             }
 
+            // ---------------- what's inside (archives)
+            ArchiveCard {
+                visible: !root.folderMode && !root.multi && !!root.info.archive
+                contents: root.info.archive || ({})
+            }
+
             // ---------------- details
             DetailCard {
                 title: root.info.media && root.info.media.sections ? "Details" : ""

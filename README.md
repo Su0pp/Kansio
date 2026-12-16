@@ -34,20 +34,24 @@ shapes and motion. Written in C++ with Qt 6 and QML.
   at once or to everything inside a folder; asks for the administrator password (polkit) only
   for items that need it
 - Archives: extract (zip, tar.*, 7z, rar, iso and more, password protected included) and
-  compress (zip with optional AES-256 password, tar.zst, tar.gz, tar.xz, 7z). Archives that try
-  to write outside their folder are contained
+  compress (zip and 7z with an optional AES-256 password, tar.zst, tar.gz, tar.xz). Password-protected
+  7z, including hidden file names, goes through 7-Zip. Archives that try to write outside their
+  folder are contained
 
 ### Previews
 - Thumbnails shared with other file managers through the freedesktop.org thumbnail cache
 - Built in: images, album art (mp3, flac, opus, ogg, m4a, wav, aiff), LibreOffice and MS Office
-  documents, EPUB covers, comic books, fonts, Windows program icons, `.desktop` launchers,
-  Krita, OpenRaster, 3MF and Blender files
+  documents, EPUB, FictionBook and Kindle (mobi/azw3) covers, comic books, fonts, Windows program
+  icons, AppImage and Android app (apk) icons, `.desktop` launchers, Krita, OpenRaster, 3MF and
+  Blender files (compressed ones and Blender 5's format too)
 - Anything your system's thumbnailers support (videos, PDFs and more)
 - Details pane: big preview, text preview, folder sizes, permissions, and audio/video details
   (codecs, resolution, frame rate, sample rate, tags) via `ffprobe`
 - Checksums (SHA-256, SHA-512, SHA-1, MD5) in the details pane, checked automatically against
   a `SHA256SUMS` or `file.sha256` next to the file, or against one you paste in
-- Quick Look (Space): a large preview you can step through with the arrow keys
+- Archive contents in the details pane, and as a foldable tree in Quick Look
+- Quick Look (Space): a large preview you can step through with the arrow keys; Markdown is shown
+  formatted, with its local images (nothing is loaded from the internet)
 
 ### Search
 - Instant filtering of the current folder
@@ -107,19 +111,13 @@ Both are set in `qml/Theme.qml`.
 | `ffmpegthumbnailer`, `poppler` | Faster video thumbnails, PDF thumbnails |
 | `qt6-imageformats`, `kimageformats` | WebP, AVIF, HEIC, JXL and more |
 | `qt6-svg` | SVG images and icons |
+| `7zip` | Creating and opening password-protected 7z archives |
+| `squashfs-tools` | AppImage icons |
 | `xdg-desktop-portal` | Using Kansio as the system file picker |
 
 ## Installing
 
-### Arch Linux (AUR)
-
-```sh
-yay -S kansio-git      # or paru, or any AUR helper
-```
-
-The package lives in [`packaging/aur`](packaging/aur).
-
-### From source
+Kansio is built from source:
 
 ```sh
 git clone https://github.com/Su0pp/Kansio.git
