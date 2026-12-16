@@ -1,0 +1,53 @@
+import QtQuick
+import Kansio
+
+// Replaces Flickable's built-in wheel handling: mouse-wheel notches glide by a
+// fixed distance, touchpads scroll 1:1 (scaled by the speed setting).
+// Passes clicks and hover straight through (acceptedButtons: NoButton).
+MouseArea {
+    id: root
+
+    required property Flickable flick
+    // Pixels per wheel notch, before the speed multiplier.
+    property real notch: 120
+    property real speed: Number(Fs.setting("scroll/speed", 1.5))
+
+    parent: flick
+    x: 0
+    y: 0
+    width: flick.width
+    height: flick.height
+    z: 1000
+    acceptedButtons: Qt.NoButton
+
+    property real target: 0
+
+    function maxY() {
+        return Math.max(flick.originY - flick.topMargin,
+                        flick.originY + flick.contentHeight + flick.bottomMargin - flick.height)
+    }
+    function minY() { return flick.originY - flick.topMargin }
+
+    onWheel: (wheel) => {
+        if (wheel.modifiers & Qt.ControlModifier) { wheel.accepted = false; return }
+        const base = glide.running ? target : flick.contentY
+        if (wheel.pixelDelta.y !== 0) {
+            // Touchpad / high-res: follow the fingers directly.
+            glide.stop()
+            flick.contentY = Math.max(minY(), Math.min(maxY(), flick.contentY - wheel.pixelDelta.y * speed))
+        } else if (wheel.angleDelta.y !== 0) {
+            target = Math.max(minY(), Math.min(maxY(), base - wheel.angleDelta.y / 120 * notch * speed))
+            glide.to = target
+            glide.restart()
+        }
+        wheel.accepted = true
+    }
+
+    NumberAnimation {
+        id: glide
+        target: root.flick
+        property: "contentY"
+        duration: 220
+        easing.type: Easing.OutCubic
+    }
+}

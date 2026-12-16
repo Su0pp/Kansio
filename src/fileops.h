@@ -1,0 +1,208 @@
+#pragma once
+
+#include <QAbstractListModel>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QMutex>
+#include <QObject>
+#include <QTimer>
+#include <QVariant>
+#include <QWaitCondition>
+#include <QtQml/qqmlregistration.h>
+#include <atomic>
+
+struct TrashedItem {
+    QString original;  // where it lived
+    QString trashFile; // .../Trash/files/<name>
+    QString infoFile;  // .../Trash/info/<name>.trashinfo
+};
+
+using PathPair = QPair<QString, QString>;
+
+// One file operation, executed on a worker thread.
+class FileJob : public QObject
+{
+    Q_OBJECT
+public:
+    enum Kind { Copy, Move, MovePairs, Trash, Delete, Restore };
+    // Conflict answers. Replace means "merge" when both sides are folders.
+    enum Action { Ask = -1, Skip = 0, KeepBoth = 1, Replace = 2, CancelJob = 3 };
+
+    FileJob(int id, Kind kind, QObject *parent = nullptr);
+
+    void run();
+    void cancel();
+    void answerConflict(int action, bool applyAll);
+    bool cancelled() const { return m_cancel.load(); }
+
+    const int id;
+    const Kind kind;
+    QStringList sources;
+    QString dest;
+    QList<PathPair> pairs;           // MovePairs
+    QList<TrashedItem> restoreItems; // Restore
+    bool recordUndo = true;
+
+    // Results (read after finished())
+    QStringList created;     // top-level paths that now exist because of this job
+    QStringList undoable;    // the subset that didn't exist before (safe to remove on undo)
+    QList<PathPair> moved;   // (from, to) for Move / MovePairs
+    QList<TrashedItem> trashed;
+    QStringList errors;
+    int doneCount = 0;
+
+signals:
+    void progress(int id, qint64 doneBytes, qint64 totalBytes, int doneItems, int totalItems,
+                  const QString &current);
+    void conflict(int id, const QVariantMap &info);
+    void finished(int id);
+
+private:
+    struct Size { qint64 bytes = 0; int items = 0; };
+    static Size measure(const QString &path);
+
+    void runCopy();
+    void runMove();
+    void runMovePairs();
+    void runTrash();
+    void runDelete();
+    void runRestore();
+
+    // Returns false if the entry was skipped/failed. `dst` may be changed (keep both).
+    bool copyEntry(const QString &src, QString dst, bool topLevel, QString *finalDst = nullptr);
+    bool copyFile(const QString &src, const QString &dst);
+    bool moveEntry(const QString &src, const QString &dst, QString *finalDst);
+    bool removeRecursive(const QString &path);
+    bool trashOne(const QString &path, TrashedItem &out);
+
+    int askConflict(const QString &src, const QString &dst);
+    void addError(const QString &path, const QString &what);
+    void tick(const QString &current, bool force = false);
+
+    std::atomic<bool> m_cancel{false};
+    QMutex m_mutex;
+    QWaitCondition m_wait;
+    int m_answer = Ask;
+    bool m_answerAll = false;
+    int m_remember[3] = {Ask, Ask, Ask}; // file/file, dir/dir, mismatch
+
+    qint64 m_totalBytes = 0, m_doneBytes = 0;
+    int m_totalItems = 0, m_doneItems = 0;
+    QElapsedTimer m_tick;
+};
+
+// Running jobs, for the progress pill.
+class JobListModel : public QAbstractListModel
+{
+    Q_OBJECT
+    QML_ANONYMOUS
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+public:
+    enum Roles { JobIdRole = Qt::UserRole + 1, KindRole, LabelRole, DetailRole, ProgressRole, ShownRole };
+
+    struct Row {
+        int id = 0;
+        QString kind, label, detail;
+        double progress = 0; // -1 = indeterminate
+        bool shown = false;
+        qint64 started = 0;
+    };
+
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &p = {}) const override { return p.isValid() ? 0 : m_rows.size(); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    int count() const { return m_rows.size(); }
+
+    void add(const Row &r);
+    void update(int id, const QString &detail, double progress);
+    void remove(int id);
+    void reveal(qint64 nowMs, qint64 afterMs);
+
+signals:
+    void countChanged();
+
+private:
+    int indexOf(int id) const;
+    QList<Row> m_rows;
+};
+
+class FileOps : public QObject
+{
+    Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+
+    Q_PROPERTY(JobListModel *jobs READ jobs CONSTANT)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoChanged)
+    Q_PROPERTY(QString undoLabel READ undoLabel NOTIFY undoChanged)
+    Q_PROPERTY(bool canPaste READ canPaste NOTIFY clipboardChanged)
+    Q_PROPERTY(bool clipboardIsCut READ clipboardIsCut NOTIFY clipboardChanged)
+    Q_PROPERTY(QStringList cutPaths READ cutPaths NOTIFY clipboardChanged)
+
+public:
+    explicit FileOps(QObject *parent = nullptr);
+    ~FileOps() override;
+
+    JobListModel *jobs() { return &m_jobs; }
+    bool canUndo() const { return !m_undo.isEmpty(); }
+    QString undoLabel() const;
+    bool canPaste() const { return !m_clipPaths.isEmpty(); }
+    bool clipboardIsCut() const { return m_clipCut; }
+    QStringList cutPaths() const { return m_clipCut ? m_clipPaths : QStringList(); }
+
+    // Clipboard (interoperates with Nautilus, Dolphin, Thunar via the usual mime types)
+    Q_INVOKABLE void setClipboard(const QStringList &paths, bool cut);
+    Q_INVOKABLE int paste(const QString &destDir);
+
+    Q_INVOKABLE int copy(const QStringList &paths, const QString &destDir);
+    Q_INVOKABLE int move(const QStringList &paths, const QString &destDir);
+    Q_INVOKABLE int trash(const QStringList &paths);
+    Q_INVOKABLE int deletePermanently(const QStringList &paths);
+
+    // Synchronous. Returns an error message, or "" on success.
+    Q_INVOKABLE QString rename(const QString &path, const QString &newName);
+    // Returns the new folder's path, or "" (and emits message) on failure.
+    Q_INVOKABLE QString createFolder(const QString &dir);
+    // "" if `name` is fine for a file in `dir` (ignoring `currentName`).
+    Q_INVOKABLE QString validateName(const QString &dir, const QString &name,
+                                     const QString &currentName) const;
+
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void cancel(int jobId);
+    Q_INVOKABLE void resolveConflict(int jobId, int action, bool applyAll);
+    Q_INVOKABLE bool openTerminal(const QString &dir);
+
+signals:
+    void undoChanged();
+    void clipboardChanged();
+    void conflict(int jobId, const QVariantMap &info);
+    // `created` are the new top-level paths in `dest` (selected by the view afterwards).
+    void jobDone(int jobId, const QString &kind, const QString &dest, const QStringList &created);
+    void message(const QString &text, bool undoable, bool isError);
+
+private:
+    struct UndoEntry {
+        enum Type { Rename, NewFolder, Copy, Move, Trash } type;
+        QString label;
+        QStringList paths;
+        QList<PathPair> pairs;
+        QList<TrashedItem> trashed;
+    };
+
+    int start(FileJob *job, const QString &label);
+    void onProgress(int id, qint64 doneBytes, qint64 totalBytes, int doneItems, int totalItems,
+                    const QString &current);
+    void onFinished(int id);
+    void pushUndo(const UndoEntry &e);
+    void readClipboard();
+
+    JobListModel m_jobs;
+    QHash<int, FileJob *> m_running;
+    int m_nextId = 1;
+    QList<UndoEntry> m_undo;
+    QStringList m_clipPaths;
+    bool m_clipCut = false;
+    QTimer m_revealTimer;
+    QElapsedTimer m_clock;
+};

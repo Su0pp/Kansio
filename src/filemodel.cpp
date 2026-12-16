@@ -1,0 +1,718 @@
+#include "filemodel.h"
+#include "fshelper.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
+#include <QtConcurrent/QtConcurrentRun>
+
+namespace {
+
+// Natural, case-insensitive compare ("file2" < "file10") that doesn't depend on
+// the locale (QCollator's numeric mode silently stops working under LANG=C).
+int naturalCompare(const QString &a, const QString &b)
+{
+    const int na = a.size(), nb = b.size();
+    int i = 0, j = 0;
+    while (i < na && j < nb) {
+        const QChar ca = a.at(i), cb = b.at(j);
+        if (ca.isDigit() && cb.isDigit()) {
+            // Compare whole digit runs as numbers: skip leading zeros, then length, then digits.
+            int si = i, sj = j;
+            while (si < na && a.at(si) == QLatin1Char('0')) ++si;
+            while (sj < nb && b.at(sj) == QLatin1Char('0')) ++sj;
+            int ei = si, ej = sj;
+            while (ei < na && a.at(ei).isDigit()) ++ei;
+            while (ej < nb && b.at(ej).isDigit()) ++ej;
+            const int la = ei - si, lb = ej - sj;
+            if (la != lb)
+                return la < lb ? -1 : 1;
+            for (int k = 0; k < la; ++k) {
+                const QChar x = a.at(si + k), y = b.at(sj + k);
+                if (x != y)
+                    return x < y ? -1 : 1;
+            }
+            i = ei;
+            j = ej;
+            continue;
+        }
+        const QChar fa = ca.toCaseFolded(), fb = cb.toCaseFolded();
+        if (fa != fb)
+            return fa < fb ? -1 : 1;
+        ++i;
+        ++j;
+    }
+    if (i < na) return 1;
+    if (j < nb) return -1;
+    return 0;
+}
+
+int countChildren(const QString &dirPath)
+{
+    // Cheap count of non-hidden entries, capped so huge folders stay fast.
+    QDirIterator it(dirPath, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System);
+    int n = 0;
+    while (it.hasNext() && n < 10000) {
+        it.next();
+        ++n;
+    }
+    return n;
+}
+
+DirListing listDirectory(const QString &path, int generation, QHash<QString, QString> specials)
+{
+    DirListing out;
+    out.path = path;
+    out.generation = generation;
+
+    QFileInfo dirInfo(path);
+    if (!dirInfo.exists()) {
+        out.error = QStringLiteral("This folder doesn't exist");
+        return out;
+    }
+    if (!dirInfo.isDir()) {
+        out.error = QStringLiteral("Not a folder");
+        return out;
+    }
+    if (!dirInfo.isReadable() || !dirInfo.isExecutable()) {
+        out.error = QStringLiteral("You don't have permission to open this folder");
+        return out;
+    }
+
+    QDir dir(path);
+    const auto infos = dir.entryInfoList(
+        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::NoSort);
+    out.entries.reserve(infos.size());
+    for (const QFileInfo &fi : infos) {
+        FileEntry e;
+        e.name = fi.fileName();
+        e.path = fi.absoluteFilePath();
+        e.isLink = fi.isSymLink();
+        e.isDir = fi.isDir(); // follows symlinks
+        e.isHidden = e.name.startsWith(QLatin1Char('.'));
+        e.mtime = fi.lastModified().toMSecsSinceEpoch();
+        if (e.isDir) {
+            e.special = specials.value(e.path);
+            e.childCount = fi.isReadable() ? countChildren(e.path) : -1;
+        } else {
+            e.size = fi.size();
+            // ".bashrc" has no extension; only treat text after a later dot as one.
+            e.suffix = (e.isHidden && e.name.indexOf(QLatin1Char('.'), 1) < 0)
+                ? QString() : fi.suffix().toLower();
+            e.isExec = fi.isExecutable() && fi.isFile();
+        }
+        out.entries.push_back(std::move(e));
+    }
+    return out;
+}
+
+} // namespace
+
+FileModel::FileModel(QObject *parent)
+    : QAbstractListModel(parent)
+{
+    connect(&m_watcher, &QFutureWatcher<DirListing>::finished, this, &FileModel::onListingReady);
+
+    m_refreshDebounce.setSingleShot(true);
+    m_refreshDebounce.setInterval(180);
+    connect(&m_refreshDebounce, &QTimer::timeout, this, [this] {
+        if (!m_path.isEmpty())
+            load(m_path, true);
+    });
+    connect(&m_fsWatcher, &QFileSystemWatcher::directoryChanged, this, [this] {
+        m_refreshDebounce.start();
+    });
+    m_pendingExpiry.setSingleShot(true);
+    m_pendingExpiry.setInterval(4000);
+    connect(&m_pendingExpiry, &QTimer::timeout, this, [this] { m_pendingSelect.clear(); });
+}
+
+FileModel::~FileModel()
+{
+    m_watcher.waitForFinished();
+}
+
+int FileModel::rowCount(const QModelIndex &parent) const
+{
+    return parent.isValid() ? 0 : m_visible.size();
+}
+
+QVariant FileModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_visible.size())
+        return {};
+    const FileEntry &e = m_visible.at(index.row());
+    switch (role) {
+    case Qt::DisplayRole:
+    case NameRole: return e.name;
+    case PathRole: return e.path;
+    case SuffixRole: return e.suffix;
+    case SpecialRole: return e.special;
+    case SizeRole: return e.size;
+    case ModifiedRole: return e.mtime;
+    case ChildCountRole: return e.childCount;
+    case IsDirRole: return e.isDir;
+    case IsLinkRole: return e.isLink;
+    case IsHiddenRole: return e.isHidden;
+    case IsExecRole: return e.isExec;
+    case SelectedRole: return m_selected.contains(e.path);
+    case IsCutRole: return m_cut.contains(e.path);
+    }
+    return {};
+}
+
+QHash<int, QByteArray> FileModel::roleNames() const
+{
+    return {
+        {NameRole, "name"}, {PathRole, "filePath"}, {SuffixRole, "suffix"},
+        {SpecialRole, "special"}, {SizeRole, "size"}, {ModifiedRole, "modified"},
+        {ChildCountRole, "childCount"}, {IsDirRole, "isDir"}, {IsLinkRole, "isLink"},
+        {IsHiddenRole, "isHidden"}, {IsExecRole, "isExec"}, {SelectedRole, "selected"},
+        {IsCutRole, "isCut"},
+    };
+}
+
+// ---------------------------------------------------------------- navigation
+
+bool FileModel::canGoUp() const
+{
+    return !m_path.isEmpty() && m_path != QLatin1String("/");
+}
+
+void FileModel::navigate(const QString &rawPath)
+{
+    QString p = FsHelper::normalizePath(rawPath);
+    if (p.isEmpty())
+        return;
+    if (p == m_path) {
+        refresh();
+        return;
+    }
+    if (!m_path.isEmpty()) {
+        m_back.push_back(m_path);
+        if (m_back.size() > 200)
+            m_back.removeFirst();
+    }
+    m_forward.clear();
+    emit historyChanged();
+    load(p, false);
+}
+
+void FileModel::back()
+{
+    if (m_back.isEmpty())
+        return;
+    m_forward.push_back(m_path);
+    const QString p = m_back.takeLast();
+    m_revealName = QFileInfo(m_forward.last()).fileName();
+    // Only reveal the folder we came from if it lives directly inside the target.
+    if (FsHelper::parentPath(m_forward.last()) != p)
+        m_revealName.clear();
+    emit historyChanged();
+    load(p, false);
+}
+
+void FileModel::forward()
+{
+    if (m_forward.isEmpty())
+        return;
+    m_back.push_back(m_path);
+    const QString p = m_forward.takeLast();
+    emit historyChanged();
+    load(p, false);
+}
+
+void FileModel::up()
+{
+    if (!canGoUp())
+        return;
+    const QString child = QFileInfo(m_path).fileName();
+    const QString parent = FsHelper::parentPath(m_path);
+    m_back.push_back(m_path);
+    m_forward.clear();
+    emit historyChanged();
+    m_revealName = child;
+    load(parent, false);
+}
+
+void FileModel::refresh()
+{
+    if (!m_path.isEmpty())
+        load(m_path, true);
+}
+
+void FileModel::activate(int index)
+{
+    if (index < 0 || index >= m_visible.size())
+        return;
+    const FileEntry &e = m_visible.at(index);
+    if (e.isDir)
+        navigate(e.path);
+    else
+        FsHelper::openPathStatic(e.path);
+}
+
+void FileModel::activateSelection()
+{
+    QVector<int> rows;
+    for (int i = 0; i < m_visible.size(); ++i)
+        if (m_selected.contains(m_visible.at(i).path))
+            rows.push_back(i);
+    if (rows.isEmpty())
+        return;
+    if (rows.size() == 1) {
+        activate(rows.first());
+        return;
+    }
+    // Several items: open the files, ignore folders (entering many folders makes no sense).
+    for (int r : rows)
+        if (!m_visible.at(r).isDir)
+            FsHelper::openPathStatic(m_visible.at(r).path);
+}
+
+// ---------------------------------------------------------------- loading
+
+void FileModel::load(const QString &path, bool inPlace)
+{
+    ++m_generation;
+    m_pendingInPlace = inPlace;
+    if (!inPlace) {
+        // Swap paths straight away so the path bar responds instantly.
+        if (m_path != path) {
+            m_path = path;
+            emit pathChanged();
+        }
+        setLoading(true);
+    }
+    m_watcher.setFuture(QtConcurrent::run(listDirectory, path, m_generation,
+                                          FsHelper::specialFolders()));
+}
+
+void FileModel::onListingReady()
+{
+    DirListing listing = m_watcher.result();
+    if (listing.generation != m_generation)
+        return; // a newer request superseded this one
+
+    setLoading(false);
+    setError(listing.error);
+    watch(listing.error.isEmpty() ? listing.path : QString());
+
+    m_all = std::move(listing.entries);
+
+    if (m_pendingInPlace) {
+        mergeVisible();
+        pruneSelection();
+        applyPendingSelection();
+    } else {
+        m_pendingSelect.clear();
+        m_selected.clear();
+        m_anchor = -1;
+        resetVisible();
+        emit selectionChanged();
+        emit folderLoaded();
+
+        int reveal = -1;
+        if (!m_revealName.isEmpty()) {
+            for (int i = 0; i < m_visible.size(); ++i) {
+                if (m_visible.at(i).name == m_revealName) {
+                    reveal = i;
+                    break;
+                }
+            }
+            m_revealName.clear();
+        }
+        if (reveal >= 0) {
+            select(reveal, Replace);
+            emit revealIndex(reveal);
+        }
+    }
+}
+
+void FileModel::watch(const QString &path)
+{
+    const QStringList dirs = m_fsWatcher.directories();
+    if (!dirs.isEmpty())
+        m_fsWatcher.removePaths(dirs);
+    if (!path.isEmpty())
+        m_fsWatcher.addPath(path);
+}
+
+bool FileModel::lessThan(const FileEntry &a, const FileEntry &b) const
+{
+    // Folders always come first, whatever the direction.
+    if (a.isDir != b.isDir)
+        return a.isDir;
+
+    int cmp = 0;
+    switch (m_sortKey) {
+    case SortSize:
+        if (a.isDir)
+            cmp = (a.childCount < b.childCount) ? -1 : (a.childCount > b.childCount ? 1 : 0);
+        else
+            cmp = (a.size < b.size) ? -1 : (a.size > b.size ? 1 : 0);
+        break;
+    case SortModified:
+        cmp = (a.mtime < b.mtime) ? -1 : (a.mtime > b.mtime ? 1 : 0);
+        break;
+    case SortType:
+        cmp = naturalCompare(a.suffix, b.suffix);
+        break;
+    default:
+        break;
+    }
+    if (cmp == 0)
+        cmp = naturalCompare(a.name, b.name);
+    if (cmp == 0)
+        cmp = QString::compare(a.name, b.name); // keep ordering total
+    return m_sortAscending ? cmp < 0 : cmp > 0;
+}
+
+QVector<FileEntry> FileModel::buildVisible() const
+{
+    QVector<FileEntry> v;
+    v.reserve(m_all.size());
+    for (const FileEntry &e : m_all) {
+        if (!m_showHidden && e.isHidden)
+            continue;
+        if (!m_filter.isEmpty() && !e.name.contains(m_filter, Qt::CaseInsensitive))
+            continue;
+        v.push_back(e);
+    }
+    std::sort(v.begin(), v.end(), [this](const FileEntry &a, const FileEntry &b) {
+        return lessThan(a, b);
+    });
+    return v;
+}
+
+void FileModel::resetVisible()
+{
+    beginResetModel();
+    m_visible = buildVisible();
+    endResetModel();
+    emit countChanged();
+}
+
+// Turns the current list into the new one with row inserts/removes instead of a reset,
+// so the view keeps its scroll position and items can animate in and out.
+void FileModel::mergeVisible()
+{
+    QVector<FileEntry> next = buildVisible();
+    QSet<QString> nextPaths;
+    nextPaths.reserve(next.size());
+    for (const FileEntry &e : next)
+        nextPaths.insert(e.path);
+
+    // Lots of rows coming or going at once (e.g. an extract finishing): replace the
+    // list instead; per-row animations for that many items just look like a glitch.
+    int changes = 0;
+    QSet<QString> oldPaths;
+    oldPaths.reserve(m_visible.size());
+    for (const FileEntry &e : m_visible) {
+        oldPaths.insert(e.path);
+        if (!nextPaths.contains(e.path))
+            ++changes;
+    }
+    for (const FileEntry &e : next)
+        if (!oldPaths.contains(e.path))
+            ++changes;
+    if (changes > 12) {
+        beginResetModel();
+        m_visible = std::move(next);
+        endResetModel();
+        emit countChanged();
+        return;
+    }
+
+    int i = 0, j = 0;
+    while (i < m_visible.size() && j < next.size()) {
+        const FileEntry &o = m_visible.at(i);
+        const FileEntry &n = next.at(j);
+        if (o.path == n.path) {
+            if (!o.sameData(n)) {
+                m_visible[i] = n;
+                const QModelIndex idx = index(i);
+                emit dataChanged(idx, idx);
+            }
+            ++i;
+            ++j;
+        } else if (!nextPaths.contains(o.path) || lessThan(o, n)) {
+            beginRemoveRows({}, i, i);
+            m_visible.removeAt(i);
+            endRemoveRows();
+        } else {
+            beginInsertRows({}, i, i);
+            m_visible.insert(i, n);
+            endInsertRows();
+            ++i;
+            ++j;
+        }
+    }
+    if (i < m_visible.size()) {
+        beginRemoveRows({}, i, m_visible.size() - 1);
+        m_visible.resize(i);
+        endRemoveRows();
+    }
+    if (j < next.size()) {
+        beginInsertRows({}, m_visible.size(), m_visible.size() + (next.size() - j) - 1);
+        for (; j < next.size(); ++j)
+            m_visible.push_back(next.at(j));
+        endInsertRows();
+    }
+    emit countChanged();
+}
+
+void FileModel::setLoading(bool v)
+{
+    if (m_loading == v)
+        return;
+    m_loading = v;
+    emit loadingChanged();
+}
+
+void FileModel::setError(const QString &e)
+{
+    if (m_error == e)
+        return;
+    m_error = e;
+    emit errorChanged();
+}
+
+// ---------------------------------------------------------------- view options
+
+void FileModel::setShowHidden(bool v)
+{
+    if (m_showHidden == v)
+        return;
+    m_showHidden = v;
+    emit showHiddenChanged();
+    // A bulk change: swap the list in whole and let the view replay its entry
+    // animation, instead of animating dozens of rows past each other.
+    resetVisible();
+    pruneSelection();
+    emit viewReset(true);
+}
+
+void FileModel::setFilter(const QString &f)
+{
+    if (m_filter == f)
+        return;
+    m_filter = f;
+    emit filterChanged();
+    resetVisible();
+    pruneSelection();
+    emit viewReset(false);
+}
+
+void FileModel::setSortKey(int k)
+{
+    if (m_sortKey == k)
+        return;
+    m_sortKey = k;
+    emit sortChanged();
+    resetVisible();
+    emitSelectionRoles();
+}
+
+void FileModel::setSortAscending(bool a)
+{
+    if (m_sortAscending == a)
+        return;
+    m_sortAscending = a;
+    emit sortChanged();
+    resetVisible();
+    emitSelectionRoles();
+}
+
+// ---------------------------------------------------------------- selection
+
+void FileModel::emitSelectionRoles()
+{
+    if (!m_visible.isEmpty())
+        emit dataChanged(index(0), index(m_visible.size() - 1), {SelectedRole});
+    emit selectionChanged();
+}
+
+void FileModel::pruneSelection()
+{
+    if (m_selected.isEmpty())
+        return;
+    QSet<QString> visible;
+    for (const FileEntry &e : m_visible)
+        visible.insert(e.path);
+    const int before = m_selected.size();
+    m_selected.intersect(visible);
+    if (m_anchor >= m_visible.size())
+        m_anchor = -1;
+    if (m_selected.size() != before)
+        emit selectionChanged();
+}
+
+void FileModel::select(int idx, int mode)
+{
+    if (idx < 0 || idx >= m_visible.size()) {
+        if (mode == Replace)
+            clearSelection();
+        return;
+    }
+    const QString &p = m_visible.at(idx).path;
+    switch (mode) {
+    case Toggle:
+        if (m_selected.contains(p))
+            m_selected.remove(p);
+        else
+            m_selected.insert(p);
+        m_anchor = idx;
+        break;
+    case Range:
+    case RangeAdd: {
+        if (mode == Range)
+            m_selected.clear();
+        const int a = m_anchor < 0 ? idx : m_anchor;
+        for (int i = std::min(a, idx); i <= std::max(a, idx); ++i)
+            m_selected.insert(m_visible.at(i).path);
+        break; // anchor stays where the range started
+    }
+    default:
+        m_selected.clear();
+        m_selected.insert(p);
+        m_anchor = idx;
+        break;
+    }
+    emitSelectionRoles();
+}
+
+void FileModel::selectAll()
+{
+    for (const FileEntry &e : m_visible)
+        m_selected.insert(e.path);
+    emitSelectionRoles();
+}
+
+void FileModel::clearSelection()
+{
+    if (m_selected.isEmpty())
+        return;
+    m_selected.clear();
+    emitSelectionRoles();
+}
+
+bool FileModel::isSelected(int index) const
+{
+    return index >= 0 && index < m_visible.size() && m_selected.contains(m_visible.at(index).path);
+}
+
+QStringList FileModel::selectedPaths() const
+{
+    QStringList out;
+    for (const FileEntry &e : m_visible)
+        if (m_selected.contains(e.path))
+            out << e.path;
+    return out;
+}
+
+int FileModel::firstSelectedIndex() const
+{
+    for (int i = 0; i < m_visible.size(); ++i)
+        if (m_selected.contains(m_visible.at(i).path))
+            return i;
+    return -1;
+}
+
+qint64 FileModel::selectedSize() const
+{
+    qint64 total = 0;
+    for (const FileEntry &e : m_visible)
+        if (!e.isDir && m_selected.contains(e.path))
+            total += e.size;
+    return total;
+}
+
+int FileModel::selectedFolders() const
+{
+    int n = 0;
+    for (const FileEntry &e : m_visible)
+        if (e.isDir && m_selected.contains(e.path))
+            ++n;
+    return n;
+}
+
+QVariantMap FileModel::get(int i) const
+{
+    if (i < 0 || i >= m_visible.size())
+        return {};
+    const FileEntry &e = m_visible.at(i);
+    return {
+        {"name", e.name}, {"filePath", e.path}, {"suffix", e.suffix}, {"special", e.special},
+        {"size", e.size}, {"modified", e.mtime}, {"childCount", e.childCount},
+        {"isDir", e.isDir}, {"isLink", e.isLink}, {"isHidden", e.isHidden},
+        {"isExec", e.isExec}, {"selected", m_selected.contains(e.path)},
+    };
+}
+
+int FileModel::indexOfPrefix(const QString &prefix, int from) const
+{
+    const int n = m_visible.size();
+    if (prefix.isEmpty() || n == 0)
+        return -1;
+    for (int k = 0; k < n; ++k) {
+        const int i = (std::max(from, 0) + k) % n;
+        if (m_visible.at(i).name.startsWith(prefix, Qt::CaseInsensitive))
+            return i;
+    }
+    return -1;
+}
+
+int FileModel::indexOfPath(const QString &path) const
+{
+    for (int i = 0; i < m_visible.size(); ++i)
+        if (m_visible.at(i).path == path)
+            return i;
+    return -1;
+}
+
+void FileModel::setCutPaths(const QStringList &paths)
+{
+    QSet<QString> next(paths.cbegin(), paths.cend());
+    if (next == m_cut)
+        return;
+    m_cut = std::move(next);
+    if (!m_visible.isEmpty())
+        emit dataChanged(index(0), index(m_visible.size() - 1), {IsCutRole});
+}
+
+void FileModel::selectWhenReady(const QStringList &paths, bool rename)
+{
+    if (paths.isEmpty())
+        return;
+    m_pendingSelect = paths;
+    m_pendingRename = rename;
+    m_pendingExpiry.start();
+    if (!applyPendingSelection())
+        refresh(); // don't wait for the file watcher
+}
+
+bool FileModel::applyPendingSelection()
+{
+    if (m_pendingSelect.isEmpty())
+        return false;
+    // Wait until every path we expect is listed (or the request expires).
+    QVector<int> rows;
+    for (const QString &p : std::as_const(m_pendingSelect)) {
+        const int i = indexOfPath(p);
+        if (i < 0)
+            return false;
+        rows << i;
+    }
+    m_selected.clear();
+    for (int r : rows)
+        m_selected.insert(m_visible.at(r).path);
+    m_anchor = rows.first();
+    emitSelectionRoles();
+    emit revealIndex(rows.first());
+    if (m_pendingRename && rows.size() == 1)
+        emit renameRequested(rows.first());
+    m_pendingSelect.clear();
+    m_pendingExpiry.stop();
+    return true;
+}

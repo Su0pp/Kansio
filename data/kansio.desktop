@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kansio
+GenericName=File Manager
+Comment=Browse your files
+Exec=kansio %U
+Icon=system-file-manager
+Terminal=false
+Categories=Qt;System;FileTools;FileManager;
+MimeType=inode/directory;
+StartupWMClass=kansio
