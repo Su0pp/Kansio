@@ -662,6 +662,8 @@ ApplicationWindow {
               action: () => compressDialog.show(paths, fileModel.isSearch ? Fs.parent(paths[0]) : fileModel.path) },
             { label: single ? "Copy path" : "Copy paths", icon: Icons.link,
               action: () => Fs.copyText(paths.join("\n")) },
+            { label: "Permissions…", icon: Icons.locked, enabled: !fileModel.isTrash,
+              action: () => permissionsDialog.show(paths) },
             { separator: true },
             { label: "Move to Trash", icon: Icons.trash, shortcut: "Delete", action: trashSelection },
             { label: "Delete permanently", icon: Icons.deleteForever, shortcut: "Shift+Del", danger: true,
@@ -672,6 +674,25 @@ ApplicationWindow {
     Connections {
         target: FileOps
         function onConflict(id, info) { conflictDialog.ask(id, info) }
+        // Some items belong to someone else: offer to do those as administrator.
+        function onPermissionsDone(changed, needAdmin, error) {
+            if (needAdmin.length) {
+                const d = permissionsDialog
+                confirmDialog.ask(needAdmin.length === 1 ? "Change “" + Fs.fileName(needAdmin[0]) + "” as administrator?"
+                                                          : "Change " + needAdmin.length + " items as administrator?",
+                                  "They belong to another user (or are inside something that does), so this needs the administrator password.",
+                                  "Continue", () => FileOps.changePermissionsAsAdmin(needAdmin,
+                                      d.mode !== d.start.mode || d.start.mixed || d.recursive ? d.mode : -1,
+                                      d.owner !== d.start.owner ? d.owner : "", d.group !== d.start.group ? d.group : "",
+                                      d.recursive))
+                confirmDialog.icon = Icons.locked
+            } else if (error) {
+                snackbar.show(error, false, true)
+            } else if (changed) {
+                previewPane.reload()
+                snackbar.show("Permissions changed", false, false)
+            }
+        }
         function onMessage(text, undoable, isError) { snackbar.show(text, undoable, isError) }
         function onPassphraseNeeded(archives, dest, intoFolder, retry) {
             win.pendingExtract = { archives: archives, dest: dest, intoFolder: intoFolder }
@@ -1152,6 +1173,7 @@ ApplicationWindow {
                 fm: win.previewOpen ? win.fileModel : null
                 onOpenRequested: win.fileModel.activateSelection()
                 onOpenWithRequested: (paths) => openWithDialog.show(paths)
+                onPermissionsRequested: (paths) => permissionsDialog.show(paths)
                 onOpenInNewTab: (p) => win.openTab(p, false)
                 onNavigateTo: (p) => win.fileModel.navigate(p)
 
@@ -1250,6 +1272,11 @@ ApplicationWindow {
             if (x) FileOps.extract(x.archives, x.dest, x.intoFolder, pass)
         }
         onClosed: win.focusView()
+    }
+    PermissionsDialog {
+        id: permissionsDialog
+        onPickRequested: (items, x, y) => contextMenu.openAt(x, y, items)
+        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
     }
     SettingsDialog {
         id: settingsDialog

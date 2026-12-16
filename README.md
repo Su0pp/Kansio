@@ -30,6 +30,9 @@ shapes and motion. Written in C++ with Qt 6 and QML.
 - Inline and batch rename (find & replace with regex, numbering, change case) with a live preview
 - New file (with `~/Templates` support) and new folder
 - Undo for copy, move, trash, rename, new file and new folder
+- Permission editor: owner, group and read / write / run for each class, applied to many items
+  at once or to everything inside a folder; asks for the administrator password (polkit) only
+  for items that need it
 - Archives: extract (zip, tar.*, 7z, rar, iso and more, password protected included) and
   compress (zip with optional AES-256 password, tar.zst, tar.gz, tar.xz, 7z). Archives that try
   to write outside their folder are contained
@@ -42,6 +45,8 @@ shapes and motion. Written in C++ with Qt 6 and QML.
 - Anything your system's thumbnailers support (videos, PDFs and more)
 - Details pane: big preview, text preview, folder sizes, permissions, and audio/video details
   (codecs, resolution, frame rate, sample rate, tags) via `ffprobe`
+- Checksums (SHA-256, SHA-512, SHA-1, MD5) in the details pane, checked automatically against
+  a `SHA256SUMS` or `file.sha256` next to the file, or against one you paste in
 - Quick Look (Space): a large preview you can step through with the arrow keys
 
 ### Search
@@ -96,7 +101,7 @@ Both are set in `qml/Theme.qml`.
 
 | Package (Arch names) | Adds |
 |---|---|
-| `udisks2` and a polkit agent (e.g. `hyprpolkitagent`) | Mounting, unlocking and ejecting drives |
+| `udisks2` and a polkit agent (e.g. `hyprpolkitagent`) | Mounting, unlocking and ejecting drives; changing permissions of files that aren't yours |
 | `gvfs`, `gvfs-mtp`, `gvfs-afc`, `gvfs-gphoto2`, `gvfs-smb` | Android phones, iPhones, cameras, Windows shares |
 | `ffmpeg` | Audio and video details, video thumbnails |
 | `ffmpegthumbnailer`, `poppler` | Faster video thumbnails, PDF thumbnails |

@@ -10,6 +10,9 @@
 #include <QGuiApplication>
 #include <QMimeData>
 #include <QProcess>
+#include <dirent.h>
+#include <QRegularExpression>
+#include <QPointer>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QUrl>
@@ -22,6 +25,8 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <grp.h>
+#include <pwd.h>
 
 namespace {
 
@@ -2027,4 +2032,233 @@ bool FileOps::openTerminal(const QString &dir)
     }
     emit message(QStringLiteral("No terminal found. Set $TERMINAL to your terminal."), false, true);
     return false;
+}
+
+// ---------------------------------------------------------------- permissions
+
+QVariantList FileOps::users() const
+{
+    QVariantList out;
+    const uid_t me = ::getuid();
+    ::setpwent();
+    while (struct passwd *p = ::getpwent()) {
+        const bool login = p->pw_uid == 0 || (p->pw_uid >= 1000 && p->pw_uid < 60000);
+        if (!login && p->pw_uid != me) continue;
+        out << QVariantMap{ { QStringLiteral("name"), QString::fromLocal8Bit(p->pw_name) },
+                            { QStringLiteral("uid"), int(p->pw_uid) }, { QStringLiteral("me"), p->pw_uid == me } };
+    }
+    ::endpwent();
+    std::sort(out.begin(), out.end(), [](const QVariant &a, const QVariant &b) {
+        const QVariantMap x = a.toMap(), y = b.toMap();
+        if (x.value("me").toBool() != y.value("me").toBool()) return x.value("me").toBool();
+        return x.value("uid").toInt() < y.value("uid").toInt();
+    });
+    return out;
+}
+
+QVariantList FileOps::groups() const
+{
+    QList<gid_t> mine(256);
+    int n = ::getgroups(int(mine.size()), mine.data());
+    mine.resize(std::max(0, n));
+    mine << ::getgid();
+    QVariantList out;
+    ::setgrent();
+    while (struct group *g = ::getgrent()) {
+        out << QVariantMap{ { QStringLiteral("name"), QString::fromLocal8Bit(g->gr_name) },
+                            { QStringLiteral("gid"), int(g->gr_gid) },
+                            { QStringLiteral("mine"), mine.contains(g->gr_gid) } };
+    }
+    ::endgrent();
+    std::sort(out.begin(), out.end(), [](const QVariant &a, const QVariant &b) {
+        const QVariantMap x = a.toMap(), y = b.toMap();
+        if (x.value("mine").toBool() != y.value("mine").toBool()) return x.value("mine").toBool();
+        return x.value("name").toString() < y.value("name").toString();
+    });
+    return out;
+}
+
+namespace {
+bool validName(const QString &n)
+{
+    static const QRegularExpression rx(QStringLiteral("^[A-Za-z_][A-Za-z0-9_.-]*\\$?$"));
+    return n.isEmpty() || rx.match(n).hasMatch();
+}
+
+// chmod's symbolic form with X ("u=rwX,g=rX,o=rX") for a recursive change.
+QString symbolic(int mode)
+{
+    QString out;
+    const char *who[] = { "u", "g", "o" };
+    for (int i = 0; i < 3; ++i) {
+        const int bits = (mode >> (6 - 3 * i)) & 7;
+        if (i) out += QLatin1Char(',');
+        out += QLatin1String(who[i]) + QLatin1Char('=');
+        if (bits & 4) out += QLatin1Char('r');
+        if (bits & 2) out += QLatin1Char('w');
+        if (bits & 1) out += QLatin1Char('X');
+    }
+    return out;
+}
+} // namespace
+
+void FileOps::changePermissions(const QStringList &paths, int mode, const QString &owner,
+                                const QString &group, bool recursive)
+{
+    if (!validName(owner) || !validName(group)) {
+        emit message(QStringLiteral("That user or group name isn't valid"), false, true);
+        return;
+    }
+    QPointer<FileOps> self(this);
+    (void)QtConcurrent::run([self, paths, mode, owner, group, recursive]() {
+        uid_t uid = uid_t(-1);
+        gid_t gid = gid_t(-1);
+        QString error;
+        if (!owner.isEmpty()) {
+            if (struct passwd *p = ::getpwnam(owner.toLocal8Bit().constData())) uid = p->pw_uid;
+            else error = QStringLiteral("No user called “%1”").arg(owner);
+        }
+        if (!group.isEmpty()) {
+            if (struct group *g = ::getgrnam(group.toLocal8Bit().constData())) gid = g->gr_gid;
+            else error = QStringLiteral("No group called “%1”").arg(group);
+        }
+        int changed = 0;
+        QStringList needAdmin;
+        auto apply = [&](const QByteArray &p, const struct stat &st, bool top) -> bool {
+            if (S_ISLNK(st.st_mode))
+                return true; // links have no permissions of their own; leave their targets alone
+            if (uid != uid_t(-1) || gid != gid_t(-1)) {
+                if ((uid != uid_t(-1) && st.st_uid != uid) || (gid != gid_t(-1) && st.st_gid != gid)) {
+                    if (::lchown(p.constData(), uid, gid) != 0) {
+                        if (errno == EPERM || errno == EACCES) return false;
+                        error = QString::fromLocal8Bit(p) + QStringLiteral(": ") + QString::fromLocal8Bit(std::strerror(errno));
+                    }
+                }
+            }
+            if (mode >= 0) {
+                int bits = mode & 0777;
+                if (!top && !S_ISDIR(st.st_mode))
+                    bits = (bits & 0666) | ((st.st_mode & 0111) ? (bits & 0111) : 0); // X: run only if it could already
+                const mode_t want = (st.st_mode & 07000) | mode_t(bits);
+                if ((st.st_mode & 07777) != want && ::chmod(p.constData(), want) != 0) {
+                    if (errno == EPERM || errno == EACCES) return false;
+                    error = QString::fromLocal8Bit(p) + QStringLiteral(": ") + QString::fromLocal8Bit(std::strerror(errno));
+                }
+            }
+            ++changed;
+            return true;
+        };
+        for (const QString &path : paths) {
+            if (!error.isEmpty()) break;
+            const QByteArray top = QFile::encodeName(path);
+            struct stat st;
+            if (::lstat(top.constData(), &st) != 0) continue;
+            bool ok = apply(top, st, true);
+            if (ok && recursive && S_ISDIR(st.st_mode)) {
+                QList<QByteArray> stack{ top };
+                while (ok && !stack.isEmpty()) {
+                    const QByteArray dir = stack.takeLast();
+                    DIR *dp = ::opendir(dir.constData());
+                    if (!dp) {
+                        if (errno == EACCES) ok = false;
+                        continue;
+                    }
+                    while (dirent *de = ::readdir(dp)) {
+                        const char *n = de->d_name;
+                        if (n[0] == '.' && (n[1] == 0 || (n[1] == '.' && n[2] == 0))) continue;
+                        const QByteArray child = dir + '/' + n;
+                        struct stat cs;
+                        if (::lstat(child.constData(), &cs) != 0) continue;
+                        if (!apply(child, cs, false)) { ok = false; break; }
+                        if (S_ISDIR(cs.st_mode) && cs.st_dev == st.st_dev) stack.append(child);
+                    }
+                    ::closedir(dp);
+                }
+            }
+            if (!ok) needAdmin << path;
+        }
+        QMetaObject::invokeMethod(qApp, [self, changed, needAdmin, error]() {
+            if (self) emit self->permissionsDone(changed, needAdmin, error);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void FileOps::changePermissionsAsAdmin(const QStringList &paths, int mode, const QString &owner,
+                                       const QString &group, bool recursive)
+{
+    if (!validName(owner) || !validName(group) || paths.isEmpty())
+        return;
+    if (QStandardPaths::findExecutable(QStringLiteral("pkexec")).isEmpty()) {
+        emit message(QStringLiteral("Changing these needs pkexec (polkit), which isn't installed"), false, true);
+        return;
+    }
+    // One password prompt: a fixed script, with every value passed as an argument (no
+    // file name or user name is ever part of the script text).
+    static const QString script = QStringLiteral(
+        "o=\"$1\"; m=\"$2\"; r=\"$3\"; shift 3\n"
+        "set -e\n"
+        "if [ -n \"$o\" ]; then chown $r -- \"$o\" \"$@\"; fi\n"
+        "if [ -n \"$m\" ]; then chmod $r -- \"$m\" \"$@\"; fi\n");
+    QString ownerSpec;
+    if (!owner.isEmpty() || !group.isEmpty())
+        ownerSpec = owner + (group.isEmpty() ? QString() : QLatin1Char(':') + group);
+    QString modeSpec;
+    if (mode >= 0)
+        modeSpec = recursive ? symbolic(mode) : QString::number(mode & 0777, 8).rightJustified(3, QLatin1Char('0'));
+    QStringList args{ QStringLiteral("/bin/sh"), QStringLiteral("-c"), script, QStringLiteral("kansio"),
+                      ownerSpec, modeSpec, recursive ? QStringLiteral("-R") : QString() };
+    args << paths;
+    auto *p = new QProcess(this);
+    connect(p, &QProcess::finished, this, [this, p](int code, QProcess::ExitStatus st) {
+        p->deleteLater();
+        if (st == QProcess::NormalExit && code == 0) {
+            emit permissionsDone(1, {}, {});
+            return;
+        }
+        if (code == 126 || code == 127) {
+            emit message(QStringLiteral("Not changed: the administrator password wasn't given"), false, true);
+            return;
+        }
+        const QString err = QString::fromLocal8Bit(p->readAllStandardError()).trimmed().section(QLatin1Char('\n'), -1);
+        emit permissionsDone(0, {}, err.isEmpty() ? QStringLiteral("Changing permissions failed") : err);
+    });
+    p->start(QStringLiteral("pkexec"), args);
+}
+
+QVariantMap FileOps::permissionsOf(const QStringList &paths) const
+{
+    QVariantMap out;
+    bool first = true, mixed = false, anyDir = false, allDir = true, anyFile = false, mine = true;
+    mode_t mode = 0;
+    uid_t uid = 0;
+    gid_t gid = 0;
+    bool sameOwner = true, sameGroup = true;
+    for (const QString &p : paths) {
+        struct stat st;
+        if (::stat(QFile::encodeName(p).constData(), &st) != 0) continue;
+        const bool dir = S_ISDIR(st.st_mode);
+        anyDir |= dir;
+        allDir &= dir;
+        anyFile |= !dir;
+        mine &= st.st_uid == ::getuid();
+        if (first) {
+            mode = st.st_mode & 0777; uid = st.st_uid; gid = st.st_gid;
+            first = false;
+        } else {
+            mixed |= (st.st_mode & 0777) != mode;
+            sameOwner &= st.st_uid == uid;
+            sameGroup &= st.st_gid == gid;
+        }
+    }
+    auto uname = [](uid_t u) { struct passwd *p = ::getpwuid(u); return p ? QString::fromLocal8Bit(p->pw_name) : QString::number(u); };
+    auto gname = [](gid_t g) { struct group *p = ::getgrgid(g); return p ? QString::fromLocal8Bit(p->gr_name) : QString::number(g); };
+    out[QStringLiteral("mode")] = int(mode);
+    out[QStringLiteral("mixed")] = mixed;
+    out[QStringLiteral("owner")] = sameOwner ? uname(uid) : QString();
+    out[QStringLiteral("group")] = sameGroup ? gname(gid) : QString();
+    out[QStringLiteral("anyDir")] = anyDir;
+    out[QStringLiteral("allDir")] = anyDir && allDir;
+    out[QStringLiteral("anyFile")] = anyFile;
+    out[QStringLiteral("mine")] = mine;
+    return out;
 }

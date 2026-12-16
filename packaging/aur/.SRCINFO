@@ -16,6 +16,7 @@ pkgbase = kansio-git
 	depends = ttf-jetbrains-mono-nerd
 	depends = hicolor-icon-theme
 	optdepends = udisks2: mount, unlock and eject drives
+	optdepends = polkit: change permissions of files that aren't yours
 	optdepends = gvfs: phones, cameras and network shares
 	optdepends = gvfs-mtp: Android phones
 	optdepends = gvfs-afc: iPhones and iPads

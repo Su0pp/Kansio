@@ -27,6 +27,8 @@ public:
 
     QStringList paths() const { return m_paths; }
     void setPaths(const QStringList &paths);
+    // Read the same paths again (after their permissions or owner changed, say).
+    Q_INVOKABLE void reload();
     QVariantMap info() const { return m_info; }
     bool counting() const { return m_counting; }
 
@@ -35,6 +37,7 @@ signals:
     void infoChanged();
 
 private:
+    void load();
     void apply(int generation, const QVariantMap &info, bool counting);
 
     QStringList m_paths;

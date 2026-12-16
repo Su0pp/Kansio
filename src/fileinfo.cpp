@@ -20,6 +20,7 @@
 #include <QSet>
 
 #include <dirent.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 #include <grp.h>
@@ -404,7 +405,17 @@ void FileInfoLoader::setPaths(const QStringList &paths)
         return;
     m_paths = paths;
     emit pathsChanged();
+    load();
+}
 
+void FileInfoLoader::reload()
+{
+    load();
+}
+
+void FileInfoLoader::load()
+{
+    const QStringList paths = m_paths;
     const int gen = ++m_generation;
     m_current->store(gen);
     auto current = m_current;
@@ -458,6 +469,9 @@ void FileInfoLoader::setPaths(const QStringList &paths)
                 info["owner"] = userName(t.st_uid);
                 info["group"] = groupName(t.st_gid);
                 info["executable"] = bool(t.st_mode & S_IXUSR) && !fi.isDir();
+                info["mode"] = int(t.st_mode & 07777);
+                info["isRegular"] = bool(S_ISREG(t.st_mode));
+                info["mine"] = t.st_uid == ::getuid();
             }
             if (fi.isDir()) {
                 dirsToCount << p;

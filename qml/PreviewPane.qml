@@ -13,6 +13,7 @@ Rectangle {
     signal openWithRequested(var paths)
     signal openInNewTab(string path)
     signal navigateTo(string path)
+    signal permissionsRequested(var paths)
 
     // Selection, debounced so arrowing through files stays smooth.
     property var paths: []
@@ -39,6 +40,7 @@ Rectangle {
                .filter(p => p && p.length > 0)
     }
     readonly property var info: loader.info
+    function reload() { loader.reload() }
 
     function suffixOf(name) {
         const dot = name ? name.lastIndexOf(".") : -1
@@ -393,6 +395,21 @@ Rectangle {
             DetailCard {
                 title: root.info.media && root.info.media.sections ? "Details" : ""
                 rows: root.rows
+            }
+            M3Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: (root.multi || root.info.mode !== undefined) && !(root.fm && root.fm.isTrash)
+                style: "text"
+                height: 34
+                icon: Icons.locked
+                text: "Permissions…"
+                onClicked: root.permissionsRequested(root.folderMode ? [root.info.path] : root.paths)
+            }
+
+            // ---------------- checksum (one regular file)
+            ChecksumCard {
+                visible: !root.folderMode && !root.multi && root.info.isRegular === true
+                path: visible ? (root.info.path || "") : ""
             }
 
             // ---------------- drive space

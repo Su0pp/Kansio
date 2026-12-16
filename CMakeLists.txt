@@ -62,6 +62,8 @@ set(KANSIO_QML
     CompressDialog.qml
     SettingsDialog.qml
     PickerBar.qml
+    PermissionsDialog.qml
+    ChecksumCard.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)
@@ -84,6 +86,7 @@ qt_add_qml_module(kansio
         src/apps.h src/apps.cpp
         src/drives.h src/drives.cpp src/drives_gio.cpp
         src/fileinfo.h src/fileinfo.cpp
+        src/checksum.h src/checksum.cpp
         src/colorscheme.h src/colorscheme.cpp
     QML_FILES ${KANSIO_QML_PATHS}
 )

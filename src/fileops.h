@@ -213,6 +213,24 @@ public:
     Q_INVOKABLE void resolveConflict(int jobId, int action, bool applyAll);
     Q_INVOKABLE bool openTerminal(const QString &dir);
 
+    // Permissions and ownership. `mode` is the rwx bits (0..0777) or -1 to leave them;
+    // `owner` / `group` are names or "" to leave them. With `recursive`, folders' contents
+    // get the same: folders exactly, files the same read/write, and "run" only where a
+    // file could already be run (like chmod's X). Runs in the background; items that need
+    // an administrator come back in permissionsDone's `needAdmin`.
+    Q_INVOKABLE void changePermissions(const QStringList &paths, int mode, const QString &owner,
+                                       const QString &group, bool recursive);
+    // The same through polkit (one password prompt).
+    Q_INVOKABLE void changePermissionsAsAdmin(const QStringList &paths, int mode, const QString &owner,
+                                              const QString &group, bool recursive);
+    // [{ name, uid, me }] people who can log in (and root); [{ name, gid, mine }] groups,
+    // the ones you're in first.
+    Q_INVOKABLE QVariantList users() const;
+    Q_INVOKABLE QVariantList groups() const;
+    // What the permissions dialog starts from: { mode, mixed, owner, group, anyDir, allDir,
+    // anyFile, mine } (mode / owner / group of the first item; mixed when items differ).
+    Q_INVOKABLE QVariantMap permissionsOf(const QStringList &paths) const;
+
 signals:
     void undoChanged();
     void clipboardChanged();
@@ -222,6 +240,7 @@ signals:
     void message(const QString &text, bool undoable, bool isError);
     // An archive is encrypted: ask for its passphrase, then call extract() again.
     void passphraseNeeded(const QStringList &archives, const QString &destDir, bool intoFolder, bool retry);
+    void permissionsDone(int changed, const QStringList &needAdmin, const QString &error);
 
 private:
     struct UndoEntry {

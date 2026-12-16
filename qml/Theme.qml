@@ -79,6 +79,7 @@ QtObject {
     // ---- Type
     readonly property string font:     "Google Sans"
     readonly property string iconFont: "JetBrainsMono Nerd Font"
+    readonly property string monoFont: "JetBrainsMono Nerd Font"
     readonly property int textSm:    12
     readonly property int textMd:    13
     readonly property int textLg:    15

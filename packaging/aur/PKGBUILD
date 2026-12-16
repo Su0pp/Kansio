@@ -10,6 +10,7 @@ depends=('qt6-base' 'qt6-declarative' 'libarchive' 'glib2' 'ttf-jetbrains-mono-n
 makedepends=('git' 'cmake' 'pkgconf')
 optdepends=(
   'udisks2: mount, unlock and eject drives'
+  'polkit: change permissions of files that aren''t yours'
   'gvfs: phones, cameras and network shares'
   'gvfs-mtp: Android phones'
   'gvfs-afc: iPhones and iPads'
