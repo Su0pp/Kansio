@@ -31,6 +31,11 @@ public:
     Q_INVOKABLE bool setDefault(const QString &path, const QString &appId);
     // Opens the files with the given app. Returns false if it couldn't be started.
     Q_INVOKABLE bool launch(const QString &appId, const QStringList &paths);
+    // Opens files with their default apps (grouped, so one app gets all its files at once),
+    // the way Kansio itself resolves them, rather than through xdg-open/the portal, which can
+    // ask again even when a default is set. Returns the files no app could take.
+    QStringList openWithDefaults(const QStringList &paths);
+    static Apps *instance();
 
 signals:
     void message(const QString &text, bool isError);
@@ -38,7 +43,7 @@ signals:
 private:
     struct App {
         QString id, file, name, comment, exec, icon;
-        QStringList mimeTypes;
+        QStringList mimeTypes, categories;
         bool terminal = false;
         bool visible = true;
     };
@@ -51,6 +56,9 @@ private:
     QString mimeOf(const QString &path) const;
     QStringList mimeChain(const QString &mime) const; // mime, aliases, ancestors
     QStringList candidates(const QString &mime) const; // app ids, best first
+    // Does this app work with this kind of file at all (text, image, audio, video, …)?
+    bool fits(const App &a, const QString &mime) const;
+    static QString groupOf(const QString &mime);
     QString defaultId(const QString &mime) const;
     QVariantMap toMap(const App &a, bool isDefault) const;
     QStringList expandExec(const App &a, const QStringList &paths, QList<QStringList> *runs) const;

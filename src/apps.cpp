@@ -1,6 +1,9 @@
 #include "apps.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QHash>
+#include <QPointer>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -128,9 +131,41 @@ QStringList terminalPrefix()
 
 } // namespace
 
+// The QML singleton when there is one (the first Apps made), else a private one.
+static QPointer<Apps> s_instance;
+
+Apps *Apps::instance()
+{
+    if (!s_instance)
+        s_instance = new Apps(qApp);
+    return s_instance;
+}
+
+QStringList Apps::openWithDefaults(const QStringList &paths)
+{
+    QStringList noApp;
+    QHash<QString, QStringList> byApp;
+    QStringList order;
+    for (const QString &p : paths) {
+        const QString id = defaultFor(p).value(QStringLiteral("id")).toString();
+        if (id.isEmpty()) {
+            noApp << p;
+            continue;
+        }
+        if (!byApp.contains(id)) order << id;
+        byApp[id] << p;
+    }
+    for (const QString &id : order)
+        if (!launch(id, byApp.value(id)))
+            noApp << byApp.value(id);
+    return noApp;
+}
+
 Apps::Apps(QObject *parent)
     : QObject(parent)
 {
+    if (!s_instance)
+        s_instance = this;
 }
 
 void Apps::load()
@@ -164,6 +199,7 @@ void Apps::load()
             a.exec = e.value(QStringLiteral("Exec"));
             a.icon = e.value(QStringLiteral("Icon"));
             a.mimeTypes = splitList(e.value(QStringLiteral("MimeType")));
+            a.categories = splitList(e.value(QStringLiteral("Categories")));
             a.terminal = e.value(QStringLiteral("Terminal")) == QLatin1String("true");
             const bool hidden = e.value(QStringLiteral("Hidden")) == QLatin1String("true");
             bool visible = e.value(QStringLiteral("Type"), QStringLiteral("Application")) == QLatin1String("Application")
@@ -250,13 +286,58 @@ QStringList Apps::mimeChain(const QString &mime) const
     return out;
 }
 
+// The broad kind of a type: "text" (incl. source code, which is text/plain underneath),
+// "image", "audio", "video", or the type itself for anything else.
+QString Apps::groupOf(const QString &mime)
+{
+    static QMimeDatabase db;
+    for (const char *g : { "image/", "audio/", "video/" })
+        if (mime.startsWith(QLatin1String(g)))
+            return QString::fromLatin1(g).chopped(1);
+    const QMimeType t = db.mimeTypeForName(mime);
+    if (mime.startsWith(QLatin1String("text/")) || (t.isValid() && t.inherits(QStringLiteral("text/plain"))))
+        return QStringLiteral("text");
+    return mime;
+}
+
+bool Apps::fits(const App &a, const QString &mime) const
+{
+    const QString group = groupOf(mime);
+    const QStringList chain = mimeChain(mime);
+    const bool text = group == QLatin1String("text");
+    if (text && (a.categories.contains(QLatin1String("TextEditor")) || a.categories.contains(QLatin1String("Development"))))
+        return true;
+    for (const QString &m : a.mimeTypes) {
+        if (m == QLatin1String("application/octet-stream"))
+            continue;
+        // "Any text" for text; for the rest, anything of the same kind. (A player listing
+        // a subtitle format doesn't make it an app for text files.)
+        if (text ? (m == QLatin1String("text/plain") || (chain.contains(m) && m != QLatin1String("text/plain")))
+                 : (chain.contains(m) || groupOf(m) == group))
+            return true;
+    }
+    return false;
+}
+
 QString Apps::defaultId(const QString &mime) const
 {
-    for (const QString &m : mimeChain(mime)) {
+    const QStringList chain = mimeChain(mime);
+    for (int i = 0; i < chain.size(); ++i) {
+        const QString &m = chain.at(i);
+        // "Any file" (application/octet-stream) is the parent of nearly everything: a default
+        // set for it (often by once opening an unknown file with "always") must not become
+        // the app for every file that has no default of its own.
+        if (m == QLatin1String("application/octet-stream") && m != mime)
+            continue;
         for (const QString &id : m_assoc.defaults.value(m)) {
             const auto it = m_apps.constFind(id);
-            if (it != m_apps.constEnd() && !it->exec.isEmpty())
-                return id;
+            if (it == m_apps.constEnd() || it->exec.isEmpty())
+                continue;
+            // A parent type's default only counts if it's an app for this kind of file
+            // (text/plain's editor for a script, not a video player).
+            if (i > 0 && !fits(*it, mime))
+                continue;
+            return id;
         }
         // Exact type with no default: fall through to its parents (text/x-csv -> text/plain).
     }
@@ -282,12 +363,34 @@ QStringList Apps::candidates(const QString &mime) const
             if (!it->exec.isEmpty() && it->mimeTypes.contains(m) && !out.contains(it.key())
                 && !removed.contains(it.key()))
                 direct << it.key();
-        std::sort(direct.begin(), direct.end(), [this](const QString &a, const QString &b) {
+        // Apps made for this kind of file first (an editor for code, a viewer for pictures).
+        const QString group = groupOf(mime);
+        auto made = [&](const QString &id) {
+            const QStringList &c = m_apps[id].categories;
+            if (group == QLatin1String("text"))
+                return c.contains(QLatin1String("TextEditor")) || c.contains(QLatin1String("Development"));
+            if (group == QLatin1String("image"))
+                return c.contains(QLatin1String("Graphics")) || c.contains(QLatin1String("Viewer"));
+            if (group == QLatin1String("audio"))
+                return c.contains(QLatin1String("Audio")) || c.contains(QLatin1String("Music"));
+            if (group == QLatin1String("video"))
+                return c.contains(QLatin1String("Video"));
+            return false;
+        };
+        std::sort(direct.begin(), direct.end(), [&](const QString &a, const QString &b) {
+            const bool ma = made(a), mb = made(b);
+            if (ma != mb)
+                return ma;
             return m_apps[a].name.compare(m_apps[b].name, Qt::CaseInsensitive) < 0;
         });
         out << direct;
     }
     out.removeAll(QString());
+    // Apps that only claim the file through some far-off parent type and handle nothing of
+    // its kind (a video player offered for a Lua script) go last, after every real match.
+    std::stable_partition(out.begin(), out.end(), [&](const QString &id) {
+        return id == def || fits(m_apps[id], mime);
+    });
     return out;
 }
 

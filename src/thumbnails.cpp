@@ -1,5 +1,9 @@
 #include "thumbnails.h"
 #include "coverart.h"
+#include "thumbextra.h"
+#include "fshelper.h"
+#include <atomic>
+#include <memory>
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -138,7 +142,12 @@ QImage runThumbnailer(const Thumbnailer &t, const QString &path, int size)
 QImage makeThumbnail(const QString &path, int size)
 {
     static QMimeDatabase db;
-    const QMimeType mime = db.mimeTypeForFile(path);
+    // On a phone or share: go by the name (no extra read to sniff the content), and leave
+    // big files (videos) alone, since a thumbnail could mean pulling the whole file over.
+    const bool slow = FsHelper::isSlowFs(path);
+    if (slow && QFileInfo(path).size() > 64ll * 1024 * 1024)
+        return {};
+    const QMimeType mime = db.mimeTypeForFile(path, slow ? QMimeDatabase::MatchExtension : QMimeDatabase::MatchDefault);
 
     if (mime.name().startsWith(QLatin1String("image/"))) {
         QImageReader reader(path);
@@ -173,6 +182,13 @@ QImage makeThumbnail(const QString &path, int size)
         }
     }
 
+    // Previews Kansio makes itself (documents, programs, launchers, fonts …).
+    {
+        QImage img = ThumbExtra::make(path, mime, size);
+        if (!img.isNull())
+            return img;
+    }
+
     const auto &map = thumbnailers();
     QStringList candidates{mime.name()};
     candidates << mime.aliases() << mime.allAncestors();
@@ -188,7 +204,7 @@ QImage makeThumbnail(const QString &path, int size)
             break;
         }
     }
-    return {};
+    return ThumbExtra::fallback(path, mime, size);
 }
 
 void saveAtomically(QImage img, const QString &file, const QString &uri, const QString &mtime)
@@ -244,7 +260,7 @@ QImage Thumbnails::get(const QString &path, int size)
                        : flavorPx == 512 ? "x-large" : "xx-large";
     const QString file = root + QLatin1Char('/') + QLatin1String(flavor) + QLatin1Char('/') + hash
                          + QStringLiteral(".png");
-    const QString failFile = root + QStringLiteral("/fail/kansio/") + hash + QStringLiteral(".png");
+    const QString failFile = root + QStringLiteral("/fail/kansio-2/") + hash + QStringLiteral(".png");
 
     // Never thumbnail the thumbnail cache itself.
     const bool inCache = fi.absoluteFilePath().startsWith(root + QLatin1Char('/'));
@@ -281,11 +297,17 @@ class ThumbJob : public QObject, public QRunnable
 {
     Q_OBJECT
 public:
-    ThumbJob(const QString &path, QSize size, int radiusPct)
-        : m_path(path), m_size(size), m_radius(radiusPct) {}
+    ThumbJob(const QString &path, QSize size, int radiusPct, std::shared_ptr<std::atomic_bool> cancelled)
+        : m_path(path), m_size(size), m_radius(radiusPct), m_cancelled(std::move(cancelled)) {}
 
     void run() override
     {
+        // Scrolled past or left the folder before its turn came: don't read the file at all.
+        // (Matters most on a phone, where every thumbnail is a whole file over USB.)
+        if (m_cancelled->load()) {
+            emit done(QImage());
+            return;
+        }
         const int want = std::max(m_size.width(), m_size.height()) > 0
                              ? std::max(m_size.width(), m_size.height()) : 256;
         QImage img = Thumbnails::get(m_path, want);
@@ -320,6 +342,7 @@ private:
     QString m_path;
     QSize m_size;
     int m_radius;
+    std::shared_ptr<std::atomic_bool> m_cancelled;
 };
 
 class ThumbResponse : public QQuickImageResponse
@@ -327,7 +350,7 @@ class ThumbResponse : public QQuickImageResponse
 public:
     ThumbResponse(const QString &path, QSize size, int radiusPct, QThreadPool *pool)
     {
-        auto *job = new ThumbJob(path, size, radiusPct);
+        auto *job = new ThumbJob(path, size, radiusPct, m_cancelled);
         job->setAutoDelete(true);
         connect(job, &ThumbJob::done, this, [this](const QImage &img) {
             // No thumbnail: hand back a 1x1 placeholder instead of an error, so the
@@ -343,6 +366,8 @@ public:
         pool->start(job);
     }
 
+    void cancel() override { m_cancelled->store(true); }
+
     QQuickTextureFactory *textureFactory() const override
     {
         return QQuickTextureFactory::textureFactoryForImage(m_image);
@@ -350,6 +375,7 @@ public:
     QString errorString() const override { return m_error; }
 
 private:
+    std::shared_ptr<std::atomic_bool> m_cancelled = std::make_shared<std::atomic_bool>(false);
     QImage m_image;
     QString m_error;
 };
@@ -359,6 +385,7 @@ private:
 ThumbnailProvider::ThumbnailProvider()
 {
     m_pool.setMaxThreadCount(std::max(2, QThread::idealThreadCount() / 2));
+    m_slowPool.setMaxThreadCount(1);
 }
 
 QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, const QSize &requestedSize)
@@ -368,7 +395,10 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
     const int b = id.indexOf(QLatin1Char('/'), a + 1);
     const int radius = id.left(a).toInt();
     const QString path = QUrl::fromPercentEncoding(id.mid(b + 1).toUtf8());
-    return new ThumbResponse(path, requestedSize, radius, &m_pool);
+    // Remote files queue on their own single thread, so they don't hold up local ones and
+    // the device isn't asked for several files at once (MTP handles one request at a time).
+    const bool slow = FsHelper::isSlowFs(path);
+    return new ThumbResponse(path, requestedSize, radius, slow ? &m_slowPool : &m_pool);
 }
 
 QImage DragIconProvider::requestImage(const QString &id, QSize *size, const QSize &)

@@ -52,7 +52,7 @@ Rectangle {
         const parts = []
         if (f || !d) parts.push(f + (f === 1 ? " file" : " files"))
         if (d) parts.push(d + (d === 1 ? " folder" : " folders"))
-        return parts.join(", ") + (loader.counting ? "…" : "")
+        return parts.join(", ") + (info.shallow ? " directly inside" : "") + (loader.counting ? "…" : "")
     }
     function bytesText(b) {
         if (b === undefined) return ""
@@ -67,12 +67,13 @@ Rectangle {
         if (multi) {
             r.push(["Selected", paths.length + " items"])
             r.push(["Contains", countText()])
-            r.push(["Total size", Fs.formatSize(info.size || 0) + (loader.counting ? "…" : "")])
+            if (!info.shallow) r.push(["Total size", Fs.formatSize(info.size || 0) + (loader.counting ? "…" : "")])
             return r
         }
         if (info.isDir) {
             r.push(["Contains", countText()])
-            r.push(["Size", Fs.formatSize(info.size || 0) + (loader.counting ? "…" : "")])
+            // On a phone or share the size isn't added up (it would read every folder over USB).
+            if (!info.shallow) r.push(["Size", Fs.formatSize(info.size || 0) + (loader.counting ? "…" : "")])
         } else {
             r.push(["Size", bytesText(info.size)])
         }

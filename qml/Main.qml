@@ -11,13 +11,14 @@ ApplicationWindow {
     function boolSetting(key, def) { return String(Fs.setting(key, def)) === "true" }
     function intSetting(key, def) { return Number(Fs.setting(key, def)) }
 
-    width: intSetting("window/width", 1180)
-    height: intSetting("window/height", 740)
+    width: pickerMode ? intSetting("picker/width", 980) : intSetting("window/width", 1180)
+    height: pickerMode ? intSetting("picker/height", 640) : intSetting("window/height", 740)
     minimumWidth: 640
     minimumHeight: 420
     visible: true
     color: Theme.surfaceDim
-    title: Fs.displayName(fileModel.path) + " — Kansio"
+    title: pickerMode ? (picker.title || (pickKind === "save" ? "Save" : pickFolder ? "Choose a folder" : "Open"))
+                      : Fs.displayName(fileModel.path) + " — Kansio"
     font.family: Theme.font
 
     property string viewMode: String(Fs.setting("view/mode", "grid"))
@@ -38,6 +39,13 @@ ApplicationWindow {
     onThumbnailsChanged: Fs.setSetting("view/thumbnails", thumbnails)
 
     onClosing: {
+        if (pickerMode) {
+            // The window's X counts as Cancel.
+            if (!pickerFinished) { pickerFinished = true; pickerDone(false, [], [], -1) }
+            Fs.setSetting("picker/width", width)
+            Fs.setSetting("picker/height", height)
+            return
+        }
         saveSession()
         Fs.setSetting("window/width", width)
         Fs.setSetting("window/height", height)
@@ -54,6 +62,13 @@ ApplicationWindow {
     property bool previewOpen: boolSetting("view/preview", false)
     onPreviewOpenChanged: Fs.setSetting("view/preview", previewOpen)
     property int previewWidth: intSetting("view/previewWidth", 320)
+    property bool sidebarOpen: boolSetting("view/sidebar", true)
+    onSidebarOpenChanged: Fs.setSetting("view/sidebar", sidebarOpen)
+    // Takes effect at the next start (main.cpp reads it before any window exists).
+    property bool softwareRendering: boolSetting("view/softwareRendering", false)
+    onSoftwareRenderingChanged: Fs.setSetting("view/softwareRendering", softwareRendering)
+    property bool reopenTabs: boolSetting("session/restoreTabs", true)
+    onReopenTabsChanged: Fs.setSetting("session/restoreTabs", reopenTabs)
 
     // ------------------------------------------------------------ tabs
 
@@ -85,14 +100,14 @@ ApplicationWindow {
     }
     function openTab(path, activate) {
         const i = Math.min(currentIndex + 1, tabsModel.count)
-        tabsModel.insert(i, { initialPath: path })
+        tabsModel.insert(i, tabEntry(path))
         if (activate) currentIndex = i
         else syncTabs()
         saveSession()
     }
     function closeTab(i) {
         if (tabsModel.count <= 1) { win.close(); return }
-        closedTabs.push({ path: tabItems[i].model.path, index: i })
+        closedTabs.push({ entry: tabItems[i].sessionEntry(), index: i })
         const wasCurrent = i === currentIndex
         tabsModel.remove(i)
         if (currentIndex >= tabsModel.count) currentIndex = tabsModel.count - 1
@@ -105,7 +120,7 @@ ApplicationWindow {
         if (!closedTabs.length) return
         const t = closedTabs.pop()
         const i = Math.min(t.index, tabsModel.count)
-        tabsModel.insert(i, { initialPath: t.path }) // back where it was
+        tabsModel.insert(i, tabEntry(t.entry)) // back where it was, split and all
         currentIndex = i
         syncTabs()
         saveSession()
@@ -113,19 +128,29 @@ ApplicationWindow {
     function cycleTab(step) {
         if (tabsModel.count > 1) currentIndex = (currentIndex + step + tabsModel.count) % tabsModel.count
     }
+    // A tabsModel row from a path or a saved split entry ({ paths: [a, b], side }).
+    function tabEntry(e) {
+        if (typeof e === "string") return { initialPath: e, initialPath2: "", initialSide: 0 }
+        return { initialPath: e.paths[0], initialPath2: e.paths[1] || "", initialSide: e.side || 0 }
+    }
     function saveSession() {
-        if (!tabItems.length) return
-        Fs.setSetting("session/tabs", JSON.stringify(tabItems.map(t => t.model.path)))
+        if (!tabItems.length || pickerMode) return
+        Fs.setSetting("session/tabs", JSON.stringify(tabItems.map(t => t.sessionEntry())))
         Fs.setSetting("session/current", currentIndex)
     }
     function restoreTabs() {
         let paths = []
-        if (win.restoreSession && boolSetting("session/restoreTabs", true)) {
+        if (win.restoreSession && win.reopenTabs) {
             try { paths = JSON.parse(String(Fs.setting("session/tabs", "[]"))) } catch (e) { paths = [] }
-            paths = paths.filter(p => typeof p === "string" && Fs.isDir(p))
+            paths = paths.map(e => {
+                if (typeof e === "string") return Fs.isDir(e) ? e : null
+                if (!e || !Array.isArray(e.paths)) return null
+                const ok = e.paths.filter(p => typeof p === "string" && Fs.isDir(p))
+                return ok.length === 2 ? { paths: ok, side: e.side === 1 ? 1 : 0 } : ok[0] || null
+            }).filter(e => e !== null)
         }
         if (!paths.length) paths = [win.startPath]
-        for (const p of paths) tabsModel.append({ initialPath: p })
+        for (const p of paths) tabsModel.append(tabEntry(p))
         const cur = Math.max(0, Math.min(intSetting("session/current", 0), paths.length - 1))
         if (cur !== currentIndex) currentIndex = cur
         syncTabs()
@@ -137,6 +162,175 @@ ApplicationWindow {
             if (search.open) search.dismiss()
             win.saveSession()
         }
+    }
+    Connections {
+        target: win.fileModel
+        function onOpenWithRequested(paths) { openWithDialog.show(paths) }
+    }
+    Connections {
+        target: win.currentTab
+        // Switching sides in split view: search belongs to the side it was opened on.
+        function onActiveSideChanged() { if (search.open) search.dismiss() }
+    }
+
+    // ------------------------------------------------------------ colours
+
+    // "wallpaper": follow the wallpaper shell-new set on this monitor; "tokyonight": fixed.
+    property string colorMode: String(Fs.setting("theme/colors", "wallpaper"))
+    onColorModeChanged: Fs.setSetting("theme/colors", colorMode)
+    Binding { target: ColorScheme; property: "mode"; value: win.colorMode }
+    Binding { target: ColorScheme; property: "screenName"; value: win.screen ? win.screen.name : "" }
+    Binding { target: Theme; property: "pal"; value: ColorScheme.colors }
+
+    // ------------------------------------------------------------ file picker
+
+    // Set when another app asked for a file through the portal (or `kansio --pick`):
+    // { kind: open|save|saveFiles, title, acceptLabel, multiple, directory, filters: [{ name,
+    //   patterns }], currentFilter, choices: [{ id, label, options, value }], currentName, files }
+    property var picker: null
+    readonly property bool pickerMode: picker !== null && picker !== undefined
+    readonly property string pickKind: pickerMode ? picker.kind : ""
+    readonly property bool pickFolder: pickKind === "open" && picker.directory === true
+    property int pickFilterIndex: pickerMode ? picker.currentFilter : -1
+    readonly property var pickPatterns: pickerMode && pickFilterIndex >= 0 && picker.filters[pickFilterIndex]
+                                        ? picker.filters[pickFilterIndex].patterns : []
+    property var pickChoiceValues: ({})
+    property bool pickerFinished: false
+    signal pickerDone(bool accepted, var paths, var choices, int filterIndex)
+
+    function setupPicker() {
+        const v = {}
+        for (const c of picker.choices || []) v[c.id] = c.value || (c.options && c.options.length ? c.options[0].id : "false")
+        pickChoiceValues = v
+        if (pickKind === "save") Qt.callLater(() => pickerBar.setName(picker.currentName || "", true))
+    }
+    function finishPick(paths) {
+        if (pickerFinished || !paths.length) return
+        pickerFinished = true
+        Fs.setSetting("picker/lastFolder", fileModel.isSearch ? Fs.parent(paths[0]) : fileModel.path)
+        const choices = (picker.choices || []).map(c => ({ id: c.id, value: pickChoiceValues[c.id] }))
+        pickerDone(true, paths, choices, pickFilterIndex)
+        close()
+    }
+    function cancelPick() {
+        if (pickerFinished) return
+        pickerFinished = true
+        pickerDone(false, [], [], -1)
+        close()
+    }
+    function join(dir, name) { return dir === "/" ? "/" + name : dir + "/" + name }
+
+    readonly property var pickSelected: {
+        void fileModel.selectionCount   // re-read when the selection changes
+        return pickerMode ? fileModel.selectedPaths() : []
+    }
+    readonly property var pickSelectedFiles: pickSelected.filter(p => !Fs.isDir(p))
+    readonly property bool pickCanAccept: {
+        if (!pickerMode) return false
+        if (pickKind === "save") return pickerBar.nameText.trim().length > 0 && !fileModel.isTrash && !fileModel.isSearch
+        if (pickKind === "saveFiles" || pickFolder)
+            return !fileModel.isTrash && (!fileModel.isSearch || (pickSelected.length === 1 && Fs.isDir(pickSelected[0])))
+        return pickSelectedFiles.length > 0 || (pickSelected.length === 1 && Fs.isDir(pickSelected[0]))
+    }
+    readonly property string pickAcceptText: {
+        if (!pickerMode) return ""
+        if (picker.acceptLabel) return picker.acceptLabel.replace(/_/g, "")
+        if (pickKind === "save") return "Save"
+        if (pickKind === "saveFiles") return "Save here"
+        if (pickFolder) return "Select"
+        return "Open"
+    }
+    readonly property string pickSummary: {
+        if (!pickerMode) return ""
+        if (pickKind === "saveFiles") {
+            const n = (picker.files || []).length
+            return n === 1 ? "Saving “" + picker.files[0] + "”" : "Saving " + n + " files"
+        }
+        if (pickFolder) {
+            const d = pickSelected.length === 1 && Fs.isDir(pickSelected[0]) ? pickSelected[0] : fileModel.path
+            return "Folder: " + Fs.displayName(d)
+        }
+        const f = pickSelectedFiles
+        if (!f.length) return picker.multiple ? "Pick one or more files" : "Pick a file"
+        return f.length === 1 ? Fs.fileName(f[0]) : f.length + " files"
+    }
+
+    function pickAccept() {
+        if (!pickCanAccept) return
+        const sel = pickSelected
+        if (pickKind === "open" && !pickFolder) {
+            const files = pickSelectedFiles
+            if (files.length) { finishPick(picker.multiple ? files : [files[0]]); return }
+            if (sel.length === 1) fileModel.navigate(sel[0])   // a folder: go into it
+            return
+        }
+        const folder = sel.length === 1 && Fs.isDir(sel[0]) ? sel[0] : fileModel.path
+        if (pickFolder) { finishPick([folder]); return }
+        if (pickKind === "saveFiles") {
+            const targets = (picker.files || []).map(n => join(folder, n))
+            const taken = targets.filter(t => Fs.exists(t))
+            if (taken.length) confirmDialog.askReplace(taken.length === 1 ? "Replace “" + Fs.fileName(taken[0]) + "”?"
+                                                                    : "Replace " + taken.length + " files?",
+                                                "Files with these names already exist in “" + Fs.displayName(folder) + "”. Saving replaces them.",
+                                                "Replace", () => finishPick(targets))
+            else finishPick(targets)
+            return
+        }
+        // Save
+        const name = pickerBar.nameText.trim()
+        if (name.indexOf("/") >= 0) { snackbar.show("A file name can't contain “/”", false, true); return }
+        const target = join(fileModel.path, name)
+        if (Fs.isDir(target)) { fileModel.navigate(target); return }
+        if (Fs.exists(target))
+            confirmDialog.askReplace("Replace “" + name + "”?",
+                              "A file with this name already exists in “" + Fs.displayName(fileModel.path) + "”. Saving replaces it.",
+                              "Replace", () => finishPick([target]))
+        else finishPick([target])
+    }
+    // Double-click or Enter on files.
+    function filesPicked(paths) {
+        if (pickKind === "open" && !pickFolder) finishPick(picker.multiple ? paths : [paths[0]])
+        else if (pickKind === "save") { pickerBar.setName(Fs.fileName(paths[0]), false); pickAccept() }
+    }
+    Connections {
+        target: win.pickerMode ? win.fileModel : null
+        // Save: clicking a file takes its name, like other pickers.
+        function onSelectionChanged() {
+            if (win.pickKind !== "save" || win.fileModel.selectionCount !== 1) return
+            const p = win.fileModel.selectedPaths()[0]
+            if (!Fs.isDir(p)) win.pickerBar_setName(Fs.fileName(p))
+        }
+    }
+    function pickerBar_setName(n) { pickerBar.setName(n, false) }
+    function openFilterMenu(x, y) {
+        contextMenu.openAt(x, y, picker.filters.map((f, i) => ({
+            label: f.name, icon: i === pickFilterIndex ? Icons.check : "",
+            action: () => win.pickFilterIndex = i })))
+    }
+    function openChoiceMenu(index, x, y) {
+        const c = picker.choices[index]
+        contextMenu.openAt(x, y, c.options.map(o => ({
+            label: o.label, icon: pickChoiceValues[c.id] === o.id ? Icons.check : "",
+            action: () => { const v = Object.assign({}, win.pickChoiceValues); v[c.id] = o.id; win.pickChoiceValues = v } })))
+    }
+    function toggleChoice(index) {
+        const c = picker.choices[index]
+        const v = Object.assign({}, pickChoiceValues)
+        v[c.id] = v[c.id] === "true" ? "false" : "true"
+        pickChoiceValues = v
+    }
+
+    // ------------------------------------------------------------ split view
+
+    readonly property bool split: currentTab ? currentTab.split : false
+    readonly property FileModel otherModel: currentTab ? currentTab.otherModel : null
+    readonly property bool otherIsFolder: otherModel !== null && !otherModel.isTrash && !otherModel.isSearch
+    function toggleSplit() { if (currentTab) currentTab.toggleSplit() }
+    function copyToOther(move) {
+        if (!otherIsFolder) return
+        const paths = selection()
+        if (!paths.length) return
+        if (move) FileOps.move(paths, otherModel.path); else FileOps.copy(paths, otherModel.path)
     }
 
     // ------------------------------------------------------------ file actions
@@ -179,6 +373,11 @@ ApplicationWindow {
                           "This skips the Trash and can't be undone.",
                           "Delete", () => FileOps.deletePermanently(paths))
     }
+    function newFile(templatePath) {
+        if (fileModel.isTrash || fileModel.isSearch) return
+        const p = FileOps.createFile(fileModel.path, templatePath || "")
+        if (p) fileModel.selectWhenReady([p], true)   // straight into renaming
+    }
     function newFolder() {
         if (fileModel.isTrash) return
         const p = FileOps.createFolder(fileModel.path)
@@ -186,6 +385,16 @@ ApplicationWindow {
     }
     function renameSelection() {
         if (fileModel.isTrash) return
+        // Several items: the batch rename dialog.
+        if (fileModel.selectionCount > 1) {
+            const list = []
+            for (const p of fileModel.selectedPaths()) {
+                const it = fileModel.get(fileModel.indexOfPath(p))
+                list.push({ path: p, name: it.name, isDir: it.isDir })
+            }
+            batchRename.show(list)
+            return
+        }
         const v = win.currentView
         const i = fileModel.firstSelectedIndex()
         if (v && i >= 0) v.startRename(i)
@@ -200,6 +409,7 @@ ApplicationWindow {
     // ------------------------------------------------------------ drives
 
     property string pendingDriveOpen: ""
+    property var pendingExtract: null
     function openDrive(id) {
         const d = Drives.get(id)
         if (d.mounted) { fileModel.navigate(d.mountPoint); return }
@@ -251,8 +461,15 @@ ApplicationWindow {
 
     // Plain typing filters the current folder. Subfolders, contents or any filter
     // switches to a real search (results stream in from the background).
-    property string searchScope: String(Fs.setting("search/scope", "folder"))
-    onSearchScopeChanged: { Fs.setSetting("search/scope", searchScope); searchDebounce.restart() }
+    // Where a new search looks first (Settings); the chip row can change it for that search.
+    property string searchDefaultScope: String(Fs.setting("search/scope", "folder")) === "tree" ? "tree" : "folder"
+    onSearchDefaultScopeChanged: { Fs.setSetting("search/scope", searchDefaultScope); searchScope = searchDefaultScope }
+    property string searchScope: searchDefaultScope
+    onSearchScopeChanged: searchDebounce.restart()
+    Connections {
+        target: search
+        function onOpenChanged() { if (search.open) win.searchScope = win.searchDefaultScope }
+    }
     property bool searchContents: false
     property string searchKind: ""
     property double searchMinSize: 0
@@ -364,6 +581,9 @@ ApplicationWindow {
             fileModel.clearSelection()
             contextMenu.openAt(p.x, p.y, [
                 { label: "New folder", icon: Icons.newFolder, shortcut: "Ctrl+Shift+N", action: newFolder },
+                { label: "New file", icon: Icons.newFile, shortcut: "Ctrl+Alt+N", action: () => newFile("") },
+                ...FileOps.templates().map(t => ({ label: "New " + t.name, icon: Icons.newFile,
+                                                   action: () => newFile(t.path) })),
                 { label: "Paste", icon: Icons.paste, shortcut: "Ctrl+V", enabled: FileOps.canPaste,
                   action: () => pasteInto(fileModel.path) },
                 { separator: true },
@@ -372,6 +592,16 @@ ApplicationWindow {
                   icon: Icons.bookmark, shortcut: "Ctrl+D", action: () => toggleBookmark(fileModel.path) },
                 { label: "Copy folder path", icon: Icons.link, action: () => Fs.copyText(fileModel.path) },
                 { separator: true },
+                ...(win.split ? [
+                    { label: "Show on other side", icon: Icons.swapSides, enabled: win.otherModel !== null,
+                      action: () => win.otherModel.navigate(fileModel.path) },
+                    { label: "Swap sides", icon: Icons.swapSides, action: () => currentTab.swapSides() },
+                    { label: "Close split view", icon: Icons.splitView, shortcut: "F3", action: toggleSplit },
+                    { separator: true }
+                ] : [
+                    { label: "Split view", icon: Icons.splitView, shortcut: "F3", action: toggleSplit },
+                    { separator: true }
+                ]),
                 { label: "Select all", icon: Icons.selectAll, shortcut: "Ctrl+A", action: () => fileModel.selectAll() },
                 { label: win.thumbnails ? "Hide thumbnails" : "Show thumbnails", icon: Icons.fileImage,
                   action: () => win.thumbnails = !win.thumbnails },
@@ -411,8 +641,25 @@ ApplicationWindow {
             { label: "Copy", icon: Icons.copy, shortcut: "Ctrl+C", action: () => copySelection(false) },
             { label: "Paste into folder", icon: Icons.paste, enabled: singleDir && FileOps.canPaste,
               action: () => pasteInto(it.filePath) },
+            ...(win.split ? [
+                { label: "Copy to other side", icon: Icons.copy, shortcut: "Shift+F5", enabled: win.otherIsFolder,
+                  action: () => copyToOther(false) },
+                { label: "Move to other side", icon: Icons.fileMove, shortcut: "Shift+F6", enabled: win.otherIsFolder,
+                  action: () => copyToOther(true) }
+            ] : []),
             { separator: true },
-            { label: "Rename", icon: Icons.rename, shortcut: "F2", enabled: single, action: renameSelection },
+            { label: single ? "Rename" : "Rename " + paths.length + " items…", icon: Icons.rename, shortcut: "F2",
+              action: renameSelection },
+            { separator: true },
+            ...(paths.every(p => FileOps.isArchive(p)) ? [
+                { label: "Extract here", icon: Icons.fileArchive,
+                  action: () => FileOps.extract(paths, fileModel.isSearch ? Fs.parent(paths[0]) : fileModel.path, false) },
+                { label: single ? "Extract to “" + it.name.replace(/(\.tar)?\.[^.]+$/, "") + "/”" : "Extract each to its own folder",
+                  icon: Icons.newFolder,
+                  action: () => FileOps.extract(paths, fileModel.isSearch ? Fs.parent(paths[0]) : fileModel.path, true) }
+            ] : []),
+            { label: "Compress…", icon: Icons.fileArchive,
+              action: () => compressDialog.show(paths, fileModel.isSearch ? Fs.parent(paths[0]) : fileModel.path) },
             { label: single ? "Copy path" : "Copy paths", icon: Icons.link,
               action: () => Fs.copyText(paths.join("\n")) },
             { separator: true },
@@ -426,21 +673,31 @@ ApplicationWindow {
         target: FileOps
         function onConflict(id, info) { conflictDialog.ask(id, info) }
         function onMessage(text, undoable, isError) { snackbar.show(text, undoable, isError) }
+        function onPassphraseNeeded(archives, dest, intoFolder, retry) {
+            win.pendingExtract = { archives: archives, dest: dest, intoFolder: intoFolder }
+            archivePass.ask("archive", archives.length === 1 ? Fs.fileName(archives[0]) : archives.length + " archives", retry)
+        }
         // An undo makes the snackbar's own Undo stale.
         function onUndoChanged() { if (snackbar.undoable) snackbar.hide() }
         function onJobDone(id, kind, dest, created) {
             sidebar.refreshTrash()
             if (win.fileModel.isSearch) { win.fileModel.pruneMissing(); return }
             // Select what just arrived in the folder you're looking at.
-            if (kind !== "trash" && kind !== "delete" && kind !== "restore" && dest === fileModel.path && created.length)
-                fileModel.selectWhenReady(created, false)
+            if (kind !== "trash" && kind !== "delete" && kind !== "restore" && created.length) {
+                if (dest === fileModel.path) fileModel.selectWhenReady(created, false)
+                else if (win.otherModel && dest === win.otherModel.path) win.otherModel.selectWhenReady(created, false)
+            }
         }
     }
     Connections {
         target: Apps
         function onMessage(text, isError) { snackbar.show(text, false, isError) }
     }
-    Component.onCompleted: restoreTabs()
+    Component.onCompleted: {
+        ColorScheme.refresh()
+        restoreTabs()
+        if (pickerMode) setupPicker()
+    }
 
     // ------------------------------------------------------------ keyboard
 
@@ -501,7 +758,9 @@ ApplicationWindow {
         }
         case Qt.Key_Return:
         case Qt.Key_Enter:
-            fileModel.activateSelection()
+            // Picker: Enter with nothing selected takes this folder (folder pickers) or saves.
+            if (pickerMode && (fileModel.selectionCount === 0 || pickKind !== "open")) pickAccept()
+            else fileModel.activateSelection()
             event.accepted = true
             return
         case Qt.Key_Backspace:
@@ -510,6 +769,7 @@ ApplicationWindow {
             return
         case Qt.Key_Escape:
             if (search.text.length) search.dismiss()
+            else if (pickerMode && fileModel.selectionCount === 0) cancelPick()
             else fileModel.clearSelection()
             event.accepted = true
             return
@@ -531,6 +791,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+L"; onActivated: pathBar.edit() }
     Shortcut { sequence: "Ctrl+F"; onActivated: search.activate() }
     Shortcut { sequence: "Ctrl+H"; onActivated: win.showHidden = !win.showHidden }
+    Shortcut { sequence: "Ctrl+Alt+N"; onActivated: win.newFile("") }
     Shortcut { sequences: ["F5", "Ctrl+R"]; onActivated: fileModel.refresh() }
     Shortcut { sequence: "Ctrl+1"; onActivated: win.viewMode = "grid" }
     Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: win.zoom(1) }
@@ -557,6 +818,12 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+8"; onActivated: if (tabsModel.count > 7) win.currentIndex = 7 }
     Shortcut { sequence: "Alt+9"; onActivated: win.currentIndex = tabsModel.count - 1 } // last, like browsers
     Shortcut { sequence: "Ctrl+I"; onActivated: win.previewOpen = !win.previewOpen }
+    Shortcut { sequence: "F3"; onActivated: win.toggleSplit() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.opened ? settingsDialog.close() : settingsDialog.show() }
+    Shortcut { sequence: "F6"; onActivated: if (win.currentTab) win.currentTab.switchSide() }
+    Shortcut { sequence: "Shift+F5"; onActivated: win.copyToOther(false) }
+    Shortcut { sequence: "Shift+F6"; onActivated: win.copyToOther(true) }
+    Shortcut { sequence: "F9"; onActivated: win.sidebarOpen = !win.sidebarOpen }
     Shortcut { sequence: "Ctrl+D"; onActivated: if (!win.fileModel.isTrash) win.toggleBookmark(win.fileModel.path) }
 
     // Mouse back / forward buttons anywhere in the window.
@@ -574,7 +841,15 @@ ApplicationWindow {
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        width: 236
+        width: win.sidebarOpen ? 236 : 0
+        clip: true
+        Behavior on width {
+            NumberAnimation {
+                duration: Theme.durSpatial
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.curveSpatial
+            }
+        }
         currentPath: fileModel.path
         onNavigateTo: (p) => fileModel.navigate(p)
         onOpenInNewTab: (p) => win.openTab(p, false)
@@ -586,6 +861,10 @@ ApplicationWindow {
         }
         onDriveMenu: (id, x, y) => win.openDriveMenu(id, x, y)
         onBookmarkMenu: (p, n, x, y) => win.openBookmarkMenu(p, n, x, y)
+        onPlaceMenu: (p, x, y) => contextMenu.openAt(x, y, [
+            { label: "Open", icon: Icons.folderOpen, action: () => win.fileModel.navigate(p) },
+            { label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", action: () => win.openTab(p, false) }
+        ])
         dragActive: win.currentView ? win.currentView.dragging : false
     }
 
@@ -596,7 +875,8 @@ ApplicationWindow {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.margins: 8
-        anchors.leftMargin: 0
+        anchors.leftMargin: win.sidebarOpen ? 0 : 8
+        Behavior on anchors.leftMargin { NumberAnimation { duration: Theme.durSpatial } }
         radius: Theme.radiusXl
         color: Theme.surface
 
@@ -609,19 +889,46 @@ ApplicationWindow {
             anchors.margins: 10
             height: 44
 
+            // Holds the nav buttons while the sidebar is closed.
+            Item {
+                id: toolbarNav
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                height: 44
+                // nav sits at a fixed spot (x 10) that is 8px left of this item while
+                // the sidebar is hidden, so reserve its width minus that overlap.
+                width: win.sidebarOpen ? 0 : nav.width
+                Behavior on width {
+                    NumberAnimation {
+                        duration: Theme.durSpatial
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Theme.curveSpatial
+                    }
+                }
+            }
+
+            // Fixed to the window's top-left corner, above the sidebar and the panel, so the
+            // buttons never move when the sidebar opens or closes. The sidebar header and the
+            // toolbar both centre on y 40.
             Row {
                 id: nav
-                parent: sidebar.headerSlot
-                anchors.verticalCenter: parent.verticalCenter
+                parent: sidebar.parent
+                x: 10
+                y: 40 - height / 2
+                z: 50
                 spacing: 2
+                IconButton {
+                    icon: Icons.sidebarLeft
+                    tip: win.sidebarOpen ? "Hide sidebar (F9)" : "Show sidebar (F9)"
+                    onClicked: win.sidebarOpen = !win.sidebarOpen
+                }
                 IconButton { icon: Icons.back; tip: "Back (Alt+←)"; enabled: fileModel.canGoBack; onClicked: fileModel.back() }
                 IconButton { icon: Icons.forward; tip: "Forward (Alt+→)"; enabled: fileModel.canGoForward; onClicked: fileModel.forward() }
                 IconButton { icon: Icons.up; tip: "Parent folder (Alt+↑)"; enabled: fileModel.canGoUp; onClicked: fileModel.up() }
             }
-
             PathBar {
                 id: pathBar
-                anchors.left: parent.left
+                anchors.left: toolbarNav.right
                 anchors.right: search.left
                 anchors.rightMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
@@ -681,6 +988,12 @@ ApplicationWindow {
                     onClicked: win.showHidden = !win.showHidden
                 }
                 IconButton {
+                    icon: Icons.splitView
+                    tip: win.split ? "Close split view (F3)" : "Split view (F3)"
+                    checked: win.split
+                    onClicked: win.toggleSplit()
+                }
+                IconButton {
                     icon: Icons.sidePanel
                     tip: win.previewOpen ? "Hide details (Ctrl+I)" : "Show details (Ctrl+I)"
                     checked: win.previewOpen
@@ -702,6 +1015,12 @@ ApplicationWindow {
                         onSortKeyPicked: (k) => win.sortKey = k
                         onAscendingPicked: (a) => win.sortAscending = a
                     }
+                }
+                IconButton {
+                    icon: Icons.settings
+                    tip: "Settings (Ctrl+,)"
+                    checked: settingsDialog.opened
+                    onClicked: settingsDialog.show()
                 }
             }
         }
@@ -748,7 +1067,7 @@ ApplicationWindow {
             anchors.topMargin: 8
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.bottom: parent.bottom
+            anchors.bottom: pickerBar.visible ? pickerBar.top : parent.bottom
             anchors.bottomMargin: 4
             clip: true
 
@@ -782,6 +1101,8 @@ ApplicationWindow {
                     model: tabsModel
                     delegate: TabPage {
                         required initialPath
+                        required initialPath2
+                        required initialSide
                         required property int index
                         anchors.fill: parent
                         current: index === win.currentIndex
@@ -792,7 +1113,11 @@ ApplicationWindow {
                         sortKey: win.sortKey
                         sortAscending: win.sortAscending
                         filter: current && !win.deepSearch ? search.text : ""
-                        holdFocus: pathBar.editing || search.open
+                        holdFocus: pathBar.editing || search.open || pickerBar.nameFocused
+                        pickMode: win.pickerMode
+                        pickPatterns: win.pickPatterns
+                        dirsOnly: win.pickFolder
+                        onFilesPicked: (paths) => win.filesPicked(paths)
                         onKeyFallback: (e) => win.handleKey(e)
                         onContextMenu: (i, x, y) => win.openContextMenu(i, x, y)
                         onRenameError: (msg) => snackbar.show(msg, false, true)
@@ -801,6 +1126,7 @@ ApplicationWindow {
                         onOpenInNewTab: (p) => win.openTab(p, false)
                         onEmptyTrashRequested: win.emptyTrash()
                         onSortEdited: (k, a) => { win.sortKey = k; win.sortAscending = a }
+                        onLayoutChanged: win.saveSession()
                     }
                 }
             }
@@ -849,9 +1175,31 @@ ApplicationWindow {
             }
         }
 
+        PickerBar {
+            id: pickerBar
+            visible: win.pickerMode
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: visible ? implicitHeight : 0
+            kind: win.pickKind || "open"
+            summary: win.pickSummary
+            acceptText: win.pickAcceptText
+            acceptEnabled: win.pickCanAccept
+            filters: win.pickerMode ? win.picker.filters : []
+            filterIndex: win.pickFilterIndex
+            choices: win.pickerMode ? (win.picker.choices || []) : []
+            choiceValues: win.pickChoiceValues
+            onAccepted: win.pickAccept()
+            onCancelled: win.cancelPick()
+            onFilterMenuRequested: (x, y) => win.openFilterMenu(x, y)
+            onChoiceMenuRequested: (i, x, y) => win.openChoiceMenu(i, x, y)
+            onChoiceToggled: (i) => win.toggleChoice(i)
+        }
+
         StatusPill {
             anchors.left: parent.left
-            anchors.bottom: parent.bottom
+            anchors.bottom: pickerBar.visible ? pickerBar.top : parent.bottom
             anchors.margins: 14
             model: fileModel
         }
@@ -859,7 +1207,7 @@ ApplicationWindow {
         JobsPanel {
             id: jobsPanel
             anchors.right: parent.right
-            anchors.bottom: parent.bottom
+            anchors.bottom: pickerBar.visible ? pickerBar.top : parent.bottom
             anchors.margins: 14
             anchors.rightMargin: 14 + (previewPane.width > 0 ? previewPane.width + 8 : 0)
         }
@@ -891,6 +1239,33 @@ ApplicationWindow {
     }
     InputDialog {
         id: inputDialog
+        onClosed: win.focusView()
+    }
+    PasswordDialog {
+        id: archivePass
+        actionText: "Open"
+        promptText: "This archive is password protected."
+        onAccepted: (id, pass) => {
+            const x = win.pendingExtract
+            if (x) FileOps.extract(x.archives, x.dest, x.intoFolder, pass)
+        }
+        onClosed: win.focusView()
+    }
+    SettingsDialog {
+        id: settingsDialog
+        app: win
+        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
+    }
+    CompressDialog {
+        id: compressDialog
+        onClosed: win.focusView()
+    }
+    BatchRenameDialog {
+        id: batchRename
+        onRenamed: (newPaths) => {
+            if (win.fileModel.isSearch) win.fileModel.pruneMissing()
+            else win.fileModel.selectWhenReady(newPaths, false)
+        }
         onClosed: win.focusView()
     }
     PasswordDialog {

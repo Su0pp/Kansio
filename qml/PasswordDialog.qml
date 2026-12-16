@@ -9,6 +9,8 @@ Popup {
     property string driveId
     property string driveName
     property bool retry: false
+    property string promptText: "This drive is encrypted. Enter its passphrase."
+    property string actionText: "Unlock"
     signal accepted(string driveId, string passphrase)
 
     function ask(id, name, isRetry) {
@@ -72,7 +74,7 @@ Popup {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: "Unlock “" + root.driveName + "”"
+            text: root.actionText + " “" + root.driveName + "”"
             font.family: Theme.font
             font.pixelSize: Theme.textTitle
             color: Theme.textColor
@@ -81,7 +83,7 @@ Popup {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: root.retry ? "That passphrase didn't work. Try again." : "This drive is encrypted. Enter its passphrase."
+            text: root.retry ? "That passphrase didn't work. Try again." : root.promptText
             font.family: Theme.font
             font.pixelSize: Theme.textMd
             color: root.retry ? Theme.red : Theme.textVariant
@@ -122,7 +124,7 @@ Popup {
             anchors.right: parent.right
             spacing: 8
             M3Button { style: "text"; text: "Cancel"; onClicked: root.close() }
-            M3Button { style: "filled"; text: "Unlock"; enabled: field.text.length > 0; onClicked: root.submit() }
+            M3Button { style: "filled"; text: root.actionText; enabled: field.text.length > 0; onClicked: root.submit() }
         }
     }
 }

@@ -8,10 +8,18 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Concurrent DBus)
 qt_standard_project_setup()
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIBARCHIVE REQUIRED IMPORTED_TARGET libarchive)
+# Phones (MTP / iPhone), cameras and network shares come from GVfs through GIO. Optional:
+# without it only UDisks2 drives are listed.
+pkg_check_modules(GIO IMPORTED_TARGET gio-2.0)
+
 qt_add_executable(kansio
     src/main.cpp
+    src/portal.h src/portal.cpp
     src/thumbnails.h src/thumbnails.cpp
     src/coverart.h src/coverart.cpp
+    src/thumbextra.h src/thumbextra.cpp
 )
 
 set(KANSIO_QML
@@ -41,11 +49,16 @@ set(KANSIO_QML
     OpenWithDialog.qml
     PasswordDialog.qml
     TabPage.qml
+    FilePane.qml
     TabBar.qml
     PreviewPane.qml
     InputDialog.qml
     QuickLook.qml
     SearchOptions.qml
+    BatchRenameDialog.qml
+    CompressDialog.qml
+    SettingsDialog.qml
+    PickerBar.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)
@@ -60,21 +73,50 @@ qt_add_qml_module(kansio
     URI Kansio
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
+    RESOURCES data/icons/png/256x256/kansio.png
     SOURCES
         src/filemodel.h src/filemodel.cpp
         src/fshelper.h src/fshelper.cpp
         src/fileops.h src/fileops.cpp
         src/apps.h src/apps.cpp
-        src/drives.h src/drives.cpp
+        src/drives.h src/drives.cpp src/drives_gio.cpp
         src/fileinfo.h src/fileinfo.cpp
+        src/colorscheme.h src/colorscheme.cpp
     QML_FILES ${KANSIO_QML_PATHS}
 )
 
 target_include_directories(kansio PRIVATE src)
 
 target_link_libraries(kansio PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent Qt6::DBus)
+    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Concurrent Qt6::DBus PkgConfig::LIBARCHIVE)
+if(GIO_FOUND)
+    target_link_libraries(kansio PRIVATE PkgConfig::GIO)
+    target_compile_definitions(kansio PRIVATE KANSIO_HAVE_GIO)
+else()
+    message(STATUS "gio-2.0 not found: phones and network shares won't be listed")
+endif()
 
 include(GNUInstallDirs)
 install(TARGETS kansio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/kansio.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+
+# App icon: the SVG for any size, PNGs for docks and launchers that want bitmaps.
+install(FILES data/icons/kansio.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+foreach(size 16 22 24 32 48 64 128 256 512)
+    install(FILES data/icons/png/${size}x${size}/kansio.png
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps)
+endforeach()
+
+# File chooser portal: xdg-desktop-portal finds the backend through the .portal file and
+# starts it through D-Bus activation. Which backend is used is set in portals.conf (README).
+set(KANSIO_BIN ${CMAKE_INSTALL_FULL_BINDIR}/kansio)
+configure_file(data/org.freedesktop.impl.portal.desktop.kansio.service.in
+               ${CMAKE_CURRENT_BINARY_DIR}/org.freedesktop.impl.portal.desktop.kansio.service @ONLY)
+install(FILES data/kansio.portal DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-desktop-portal/portals)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/org.freedesktop.impl.portal.desktop.kansio.service
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
+# Run as a systemd user service (like the other portal backends): it starts with the
+# session's environment, restarts if it crashes, and logs to the journal.
+configure_file(data/kansio-portal.service.in ${CMAKE_CURRENT_BINARY_DIR}/kansio-portal.service @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/kansio-portal.service
+        DESTINATION lib/systemd/user)

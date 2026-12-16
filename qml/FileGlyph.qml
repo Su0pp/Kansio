@@ -17,7 +17,7 @@ Item {
     property bool thumbnail: false
 
     readonly property bool wantsThumb: thumbnail && filePath.length > 0
-        && ["image", "video", "audio", "pdf", "book", "font"].indexOf(kind) >= 0
+        && !folderLike && Icons.mayHaveThumb(kind)
     readonly property bool hasThumb: thumb.status === Image.Ready && thumb.implicitWidth > 1
 
     readonly property bool folderLike: ["folder", "home", "desktop", "documents", "downloads",

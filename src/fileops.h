@@ -24,7 +24,7 @@ class FileJob : public QObject
 {
     Q_OBJECT
 public:
-    enum Kind { Copy, Move, MovePairs, Trash, Delete, Restore };
+    enum Kind { Copy, Move, MovePairs, Trash, Delete, Restore, Extract, Compress };
     // Conflict answers. Replace means "merge" when both sides are folders.
     enum Action { Ask = -1, Skip = 0, KeepBoth = 1, Replace = 2, CancelJob = 3 };
 
@@ -43,6 +43,13 @@ public:
     QList<TrashedItem> restoreItems; // Restore
     bool recordUndo = true;
     bool announce = false; // show a "done" message (explicit restores)
+
+    // Archives
+    QString archiveFormat;   // compress: zip, tar.gz, tar.zst, tar.xz, 7z
+    QString archiveName;     // compress: name without extension
+    QString passphrase;      // extract: for encrypted archives; compress: zip AES-256
+    bool forceFolder = false; // extract: always into a new folder
+    bool needsPassphrase = false;
 
     // Results (read after finished())
     QStringList created;     // top-level paths that now exist because of this job
@@ -68,6 +75,9 @@ private:
     void runTrash();
     void runDelete();
     void runRestore();
+    void runExtract();
+    void runCompress();
+    bool extractOne(const QString &archive);
 
     // Returns false if the entry was skipped/failed. `dst` may be changed (keep both).
     bool copyEntry(const QString &src, QString dst, bool topLevel, QString *finalDst = nullptr);
@@ -77,6 +87,8 @@ private:
     bool trashOne(const QString &path, TrashedItem &out);
 
     int askConflict(const QString &src, const QString &dst);
+    // The same question with the details already gathered (cat: 0 files, 1 folders, 2 mixed).
+    int askConflictInfo(const QVariantMap &info, int cat);
     void addError(const QString &path, const QString &what);
     void tick(const QString &current, bool force = false);
 
@@ -164,10 +176,26 @@ public:
     Q_INVOKABLE int restore(const QStringList &trashPaths);
     Q_INVOKABLE int emptyTrash();
 
+    // Archives. Extract puts a single top-level item straight into destDir and
+    // anything else into a new folder named after the archive.
+    Q_INVOKABLE int extract(const QStringList &archives, const QString &destDir, bool intoFolder,
+                            const QString &passphrase = QString());
+    Q_INVOKABLE int compress(const QStringList &paths, const QString &destDir, const QString &name,
+                             const QString &format, const QString &passphrase = QString());
+    // True for files libarchive can most likely open (by extension / type).
+    Q_INVOKABLE bool isArchive(const QString &path) const;
+
     // Synchronous. Returns an error message, or "" on success.
     Q_INVOKABLE QString rename(const QString &path, const QString &newName);
+    // [[path, newName], ...] in one go (collision-safe, one undo step). "" on success.
+    Q_INVOKABLE QString batchRename(const QVariantList &pairs);
     // Returns the new folder's path, or "" (and emits message) on failure.
     Q_INVOKABLE QString createFolder(const QString &dir);
+    // An empty "New file.txt", or a copy of a template (from the Templates folder).
+    Q_INVOKABLE QString createFile(const QString &dir, const QString &templatePath = QString());
+    // The files in the Templates folder (XDG_TEMPLATES_DIR, usually ~/Templates):
+    // [{ path, name }], name without its extension.
+    Q_INVOKABLE QVariantList templates() const;
     // "" if `name` is fine for a file in `dir` (ignoring `currentName`).
     Q_INVOKABLE QString validateName(const QString &dir, const QString &name,
                                      const QString &currentName) const;
@@ -192,10 +220,12 @@ signals:
     // `created` are the new top-level paths in `dest` (selected by the view afterwards).
     void jobDone(int jobId, const QString &kind, const QString &dest, const QStringList &created);
     void message(const QString &text, bool undoable, bool isError);
+    // An archive is encrypted: ask for its passphrase, then call extract() again.
+    void passphraseNeeded(const QStringList &archives, const QString &destDir, bool intoFolder, bool retry);
 
 private:
     struct UndoEntry {
-        enum Type { Rename, NewFolder, Copy, Move, Trash, Links } type;
+        enum Type { Rename, NewFolder, NewFile, Copy, Move, Trash, Links } type;
         QString label;
         QStringList paths;
         QList<PathPair> pairs;

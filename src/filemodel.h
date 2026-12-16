@@ -55,6 +55,8 @@ class FileModel : public QAbstractListModel
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int totalCount READ totalCount NOTIFY countChanged)
+    // Hidden items that would show with Ctrl+H (and pass the picker's filters).
+    Q_PROPERTY(int hiddenMatching READ hiddenMatching NOTIFY countChanged)
     Q_PROPERTY(int selectionCount READ selectionCount NOTIFY selectionChanged)
     Q_PROPERTY(qint64 selectedSize READ selectedSize NOTIFY selectionChanged)
     Q_PROPERTY(int selectedFolders READ selectedFolders NOTIFY selectionChanged)
@@ -67,6 +69,12 @@ class FileModel : public QAbstractListModel
     Q_PROPERTY(bool searching READ searching NOTIFY searchChanged)
     Q_PROPERTY(bool searchLimitHit READ searchLimitHit NOTIFY searchChanged)
     Q_PROPERTY(int searchedFolders READ searchedFolders NOTIFY searchChanged)
+    // File picker: opening files hands them back (fileActivated) instead of launching
+    // apps; `pickPatterns` (globs like "*.png" and MIME types like "image/*") limit which
+    // files show; `dirsOnly` shows folders only. Folders always show.
+    Q_PROPERTY(bool pickMode READ pickMode WRITE setPickMode NOTIFY pickChanged)
+    Q_PROPERTY(QStringList pickPatterns READ pickPatterns WRITE setPickPatterns NOTIFY pickChanged)
+    Q_PROPERTY(bool dirsOnly READ dirsOnly WRITE setDirsOnly NOTIFY pickChanged)
 
 public:
     enum Roles {
@@ -98,6 +106,13 @@ public:
     QString error() const { return m_error; }
     int count() const { return m_visible.size(); }
     int totalCount() const { return m_all.size(); }
+    int hiddenMatching() const
+    {
+        int n = 0;
+        for (const FileEntry &e : m_all)
+            n += e.isHidden && passesPick(e);
+        return n;
+    }
     int selectionCount() const { return m_selected.size(); }
     qint64 selectedSize() const;
     int selectedFolders() const;
@@ -123,6 +138,12 @@ public:
     void setFilter(const QString &f);
     void setSortKey(int k);
     void setSortAscending(bool a);
+    bool pickMode() const { return m_pickMode; }
+    void setPickMode(bool v);
+    QStringList pickPatterns() const { return m_pickPatterns; }
+    void setPickPatterns(const QStringList &p);
+    bool dirsOnly() const { return m_dirsOnly; }
+    void setDirsOnly(bool v);
 
     Q_INVOKABLE void navigate(const QString &path);
     Q_INVOKABLE void back();
@@ -176,11 +197,18 @@ signals:
     // The visible list was swapped in whole (hidden toggle, filter). `animate`
     // asks the view to replay its entry animation.
     void viewReset(bool animate);
+    void pickChanged();
+    // Picker: these files were opened (double-click, Enter).
+    void fileActivated(const QStringList &paths);
+    // No app is set up for these files: ask which one to use.
+    void openWithRequested(const QStringList &paths);
 
 private:
     void load(const QString &path, bool inPlace);
     void onListingReady();
     QVector<FileEntry> buildVisible() const;
+    bool passesPick(const FileEntry &e) const;
+    void openFiles(const QStringList &paths);
     void resetVisible();
     void mergeVisible();
     bool lessThan(const FileEntry &a, const FileEntry &b) const;
@@ -218,6 +246,11 @@ private:
 
     bool m_showHidden = false;
     QString m_filter;
+    bool m_pickMode = false;
+    bool m_dirsOnly = false;
+    QStringList m_pickPatterns;
+    QList<QRegularExpression> m_pickGlobs;
+    QStringList m_pickMimes;
     int m_sortKey = SortName;
     bool m_sortAscending = true;
     bool m_loading = false;

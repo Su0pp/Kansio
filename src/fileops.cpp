@@ -15,6 +15,8 @@
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <archive.h>
+#include <archive_entry.h>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -237,7 +239,13 @@ int FileJob::askConflict(const QString &src, const QString &dst)
         {"dstModified", di.lastModified().toMSecsSinceEpoch()},
         {"mismatch", cat == 2},
     };
+    return askConflictInfo(info, cat);
+}
 
+int FileJob::askConflictInfo(const QVariantMap &info, int cat)
+{
+    if (m_remember[cat] != Ask)
+        return m_remember[cat];
     QMutexLocker lock(&m_mutex);
     m_answer = Ask;
     emit conflict(id, info);
@@ -265,6 +273,8 @@ void FileJob::run()
     case Trash: runTrash(); break;
     case Delete: runDelete(); break;
     case Restore: runRestore(); break;
+    case Extract: runExtract(); break;
+    case Compress: runCompress(); break;
     }
     tick(QString(), true);
     emit finished(id);
@@ -729,6 +739,439 @@ void FileJob::runRestore()
     }
 }
 
+
+// ---------------------------------------------------------------- archives (libarchive)
+
+namespace {
+
+struct ReadArchive {
+    archive *a = nullptr;
+    explicit ReadArchive(const QString &path, const QString &pass)
+    {
+        a = archive_read_new();
+        archive_read_support_filter_all(a);
+        archive_read_support_format_all(a);
+        if (!pass.isEmpty())
+            archive_read_add_passphrase(a, pass.toUtf8().constData());
+        if (archive_read_open_filename(a, enc(path).constData(), 1 << 16) != ARCHIVE_OK) {
+            err = QString::fromLocal8Bit(archive_error_string(a));
+            archive_read_free(a);
+            a = nullptr;
+        }
+    }
+    ~ReadArchive() { if (a) archive_read_free(a); }
+    QString err;
+};
+
+QString cleanEntryPath(const char *raw)
+{
+    QString p = QString::fromUtf8(raw ? raw : "");
+    while (p.startsWith(QLatin1String("./")))
+        p = p.mid(2);
+    while (p.startsWith(QLatin1Char('/')))
+        p = p.mid(1);
+    return p;
+}
+
+bool looksLikePassphraseError(const QString &e)
+{
+    const QString l = e.toLower();
+    return l.contains(QLatin1String("passphrase")) || l.contains(QLatin1String("encrypt"))
+        || l.contains(QLatin1String("password")) || l.contains(QLatin1String("decrypt"));
+}
+
+QString archiveBaseName(const QString &path)
+{
+    const QString n = QFileInfo(path).fileName();
+    static const char *exts[] = {".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tar.lz4", ".tar.lzma",
+                                 ".tgz", ".tbz2", ".txz", ".zip", ".7z", ".rar", ".tar", ".gz", ".xz",
+                                 ".zst", ".bz2", ".iso", ".cpio", ".cab", ".jar", ".deb", ".rpm"};
+    for (const char *e : exts)
+        if (n.endsWith(QLatin1String(e), Qt::CaseInsensitive) && n.size() > int(strlen(e)))
+            return n.left(n.size() - int(strlen(e)));
+    return QFileInfo(path).completeBaseName();
+}
+
+} // namespace
+
+bool FileJob::extractOne(const QString &archivePath)
+{
+    // Pass 1: what's inside (top-level names, total size, encryption)
+    QSet<QString> roots;
+    bool rootIsDir = false;
+    qint64 total = 0;
+    int entries = 0;
+    {
+        ReadArchive r(archivePath, passphrase);
+        if (!r.a) {
+            addError(archivePath, r.err.isEmpty() ? QStringLiteral("Not an archive Kansio can open") : r.err);
+            return false;
+        }
+        archive_entry *e;
+        int rc;
+        while ((rc = archive_read_next_header(r.a, &e)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
+            if (m_cancel)
+                return false;
+            const QString p = cleanEntryPath(archive_entry_pathname(e));
+            if (p.isEmpty())
+                continue;
+            const QString top = p.section(QLatin1Char('/'), 0, 0);
+            roots.insert(top);
+            if (p.contains(QLatin1Char('/')) || archive_entry_filetype(e) == AE_IFDIR)
+                rootIsDir = true;
+            total += std::max<qint64>(0, archive_entry_size(e));
+            ++entries;
+            if (archive_entry_is_encrypted(e) && passphrase.isEmpty()) {
+                needsPassphrase = true;
+                return false;
+            }
+            archive_read_data_skip(r.a);
+        }
+        if (rc == ARCHIVE_FATAL) {
+            const QString err = QString::fromLocal8Bit(archive_error_string(r.a));
+            if (looksLikePassphraseError(err)) {
+                needsPassphrase = true;
+                return false;
+            }
+            addError(archivePath, err);
+            return false;
+        }
+    }
+    if (entries == 0) {
+        addError(archivePath, QStringLiteral("The archive is empty"));
+        return false;
+    }
+    m_totalBytes += total;
+    m_totalItems += entries;
+
+    // Where it goes: one top-level item lands directly in dest, anything else gets its own
+    // folder named after the archive. If that name is taken, ask like a copy would:
+    // merge into it (files inside that already exist are asked about one by one),
+    // keep both (a " (2)" name), or skip the archive.
+    const bool single = roots.size() == 1 && !forceFolder;
+    const QString topName = single ? *roots.cbegin() : archiveBaseName(archivePath);
+    const bool topIsDir = single ? rootIsDir : true;
+    QString topTarget = joinPath(dest, topName);
+    bool merging = false;
+    if (lexists(topTarget)) {
+        const bool dstDir = isRealDir(topTarget);
+        const int cat = (topIsDir && dstDir) ? 1 : (topIsDir != dstDir) ? 2 : 0;
+        const QFileInfo di(topTarget), ai(archivePath);
+        const int a = askConflictInfo({
+            {"name", topName}, {"source", archivePath}, {"target", topTarget},
+            {"folder", folderName(dest)}, {"srcIsDir", topIsDir}, {"dstIsDir", dstDir},
+            {"srcSize", topIsDir ? qint64(0) : total}, {"dstSize", di.size()},
+            {"srcModified", ai.lastModified().toMSecsSinceEpoch()},
+            {"dstModified", di.lastModified().toMSecsSinceEpoch()},
+            {"mismatch", cat == 2},
+        }, cat);
+        if (a == CancelJob)
+            return false;
+        if (a == Skip) {
+            m_doneBytes += total;
+            m_doneItems += entries;
+            return false;
+        }
+        if (a == KeepBoth)
+            topTarget = uniquePath(dest, topName, topIsDir, false);
+        else if (topIsDir && dstDir)
+            merging = true;
+        // Replace on a single file: libarchive overwrites it (ARCHIVE_EXTRACT_UNLINK).
+    }
+    const QString renameFrom = single ? topName : QString();
+    const QString renameTo = single ? QFileInfo(topTarget).fileName() : QString();
+    const QString prefix = single ? dest : topTarget;
+    const QString createdTop = topTarget;
+    if (!single && !merging) {
+        if (::mkdir(enc(createdTop).constData(), 0755) != 0) {
+            addError(archivePath, errnoText(errno));
+            return false;
+        }
+    }
+    auto mapPath = [&](const QString &p) {
+        QString rel = p;
+        if (single && renameTo != renameFrom) {
+            if (rel == renameFrom)
+                rel = renameTo;
+            else if (rel.startsWith(renameFrom + QLatin1Char('/')))
+                rel = renameTo + rel.mid(renameFrom.size());
+        }
+        return joinPath(prefix, rel);
+    };
+    // When merging, only what this extraction made is removed if it fails.
+    QStringList madeHere;
+
+    // Pass 2: extract, with paths rewritten and kept inside the target.
+    ReadArchive r(archivePath, passphrase);
+    if (!r.a) {
+        addError(archivePath, r.err);
+        return false;
+    }
+    archive *w = archive_write_disk_new();
+    // Paths are rewritten to absolute ones inside the target below (after stripping any
+    // leading "/" and refusing ".."), so libarchive's no-absolute-paths check can't be used;
+    // its ".." and symlink checks stay on as a second line of defence.
+    archive_write_disk_set_options(w, ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM
+        | ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_SYMLINKS | ARCHIVE_EXTRACT_UNLINK);
+    archive_write_disk_set_standard_lookup(w);
+
+    bool ok = true;
+    archive_entry *e;
+    int rc;
+    const QString name = QFileInfo(archivePath).fileName();
+    while ((rc = archive_read_next_header(r.a, &e)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
+        if (m_cancel) {
+            ok = false;
+            break;
+        }
+        const QString p = cleanEntryPath(archive_entry_pathname(e));
+        if (p.isEmpty() || p.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
+            archive_read_data_skip(r.a);
+            continue; // never write outside the target
+        }
+        QString target = mapPath(p);
+        if (merging && lexists(target)) {
+            const bool entryDir = archive_entry_filetype(e) == AE_IFDIR;
+            const bool dstDir = isRealDir(target);
+            if (entryDir && dstDir) {
+                // Folder already there: nothing to ask, its contents are merged.
+            } else {
+                const int cat = (entryDir && dstDir) ? 1 : (entryDir != dstDir) ? 2 : 0;
+                const QFileInfo di(target);
+                const int a = askConflictInfo({
+                    {"name", di.fileName()}, {"source", archivePath}, {"target", target},
+                    {"folder", folderName(di.absolutePath())}, {"srcIsDir", entryDir}, {"dstIsDir", dstDir},
+                    {"srcSize", qint64(std::max<la_int64_t>(0, archive_entry_size(e)))}, {"dstSize", di.size()},
+                    {"srcModified", qint64(archive_entry_mtime(e)) * 1000},
+                    {"dstModified", di.lastModified().toMSecsSinceEpoch()},
+                    {"mismatch", cat == 2},
+                }, cat);
+                if (a == CancelJob) {
+                    ok = false;
+                    break;
+                }
+                if (a == Skip) {
+                    m_doneBytes += std::max<la_int64_t>(0, archive_entry_size(e));
+                    ++m_doneItems;
+                    archive_read_data_skip(r.a);
+                    continue;
+                }
+                if (a == KeepBoth) {
+                    target = uniquePath(QFileInfo(target).absolutePath(), QFileInfo(target).fileName(), entryDir, false);
+                    madeHere << target;
+                }
+                // Replace: written over below.
+            }
+        } else if (merging) {
+            madeHere << target;
+        }
+        const QByteArray full = enc(target);
+        archive_entry_set_pathname(e, full.constData());
+        if (const char *hl = archive_entry_hardlink(e)) {
+            const QString hp = cleanEntryPath(hl);
+            if (hp.split(QLatin1Char('/')).contains(QStringLiteral(".."))) {
+                archive_read_data_skip(r.a);
+                continue;
+            }
+            const QByteArray hfull = enc(mapPath(hp));
+            archive_entry_set_hardlink(e, hfull.constData());
+        }
+        if (archive_write_header(w, e) != ARCHIVE_OK) {
+            const QString err = QString::fromLocal8Bit(archive_error_string(w));
+            if (archive_errno(w) != 0 || !err.isEmpty())
+                addError(p, err);
+        } else if (archive_entry_size(e) > 0) {
+            const void *buf;
+            size_t size;
+            la_int64_t offset;
+            int d;
+            while ((d = archive_read_data_block(r.a, &buf, &size, &offset)) == ARCHIVE_OK) {
+                if (m_cancel) {
+                    ok = false;
+                    break;
+                }
+                if (archive_write_data_block(w, buf, size, offset) != ARCHIVE_OK) {
+                    addError(p, QString::fromLocal8Bit(archive_error_string(w)));
+                    break;
+                }
+                m_doneBytes += qint64(size);
+                tick(name);
+            }
+            if (d == ARCHIVE_FATAL || d == ARCHIVE_FAILED) {
+                const QString err = QString::fromLocal8Bit(archive_error_string(r.a));
+                if (looksLikePassphraseError(err))
+                    needsPassphrase = true;
+                else
+                    addError(p, err);
+                ok = false;
+            }
+        }
+        archive_write_finish_entry(w);
+        ++m_doneItems;
+        tick(name);
+        if (!ok)
+            break;
+    }
+    if (rc == ARCHIVE_FATAL) {
+        const QString err = QString::fromLocal8Bit(archive_error_string(r.a));
+        if (looksLikePassphraseError(err))
+            needsPassphrase = true;
+        else
+            addError(archivePath, err);
+        ok = false;
+    }
+    archive_write_close(w);
+    archive_write_free(w);
+
+    if (!ok) {
+        // Cancelled, wrong passphrase or broken archive: don't leave half an extraction.
+        // Merging into a folder that was already there: take back only what was added.
+        if (merging) {
+            for (auto it = madeHere.crbegin(); it != madeHere.crend(); ++it)
+                removeRecursive(*it);
+        } else {
+            removeRecursive(createdTop);
+        }
+        return false;
+    }
+    created << createdTop;
+    if (!merging)
+        undoable << createdTop; // a merge can't be undone by deleting the folder
+    return true;
+}
+
+void FileJob::runExtract()
+{
+    for (const QString &a : sources) {
+        if (m_cancel || needsPassphrase)
+            break;
+        if (extractOne(a))
+            ++doneCount;
+        tick(QFileInfo(a).fileName(), true);
+    }
+}
+
+void FileJob::runCompress()
+{
+    for (const QString &s : sources) {
+        const Size sz = measure(s);
+        m_totalBytes += sz.bytes;
+        m_totalItems += sz.items;
+    }
+    const QString ext = archiveFormat == QLatin1String("zip") ? QStringLiteral(".zip")
+                      : archiveFormat == QLatin1String("7z") ? QStringLiteral(".7z")
+                      : QStringLiteral(".") + archiveFormat;
+    QString target = joinPath(dest, archiveName + ext);
+    if (lexists(target))
+        target = uniquePath(dest, archiveName + ext, false, false);
+    const QString tmp = target + QStringLiteral(".kansio-part");
+
+    archive *a = archive_write_new();
+    int rc = ARCHIVE_OK;
+    if (archiveFormat == QLatin1String("zip")) {
+        rc = archive_write_set_format_zip(a);
+        if (!passphrase.isEmpty() && rc == ARCHIVE_OK) {
+            rc = archive_write_set_options(a, "zip:encryption=aes256");
+            if (rc == ARCHIVE_OK)
+                rc = archive_write_set_passphrase(a, passphrase.toUtf8().constData());
+        }
+    } else if (archiveFormat == QLatin1String("7z")) {
+        rc = archive_write_set_format_7zip(a);
+    } else {
+        rc = archive_write_set_format_pax_restricted(a);
+        if (rc == ARCHIVE_OK) {
+            if (archiveFormat == QLatin1String("tar.gz")) rc = archive_write_add_filter_gzip(a);
+            else if (archiveFormat == QLatin1String("tar.zst")) rc = archive_write_add_filter_zstd(a);
+            else if (archiveFormat == QLatin1String("tar.xz")) rc = archive_write_add_filter_xz(a);
+        }
+    }
+    if (rc != ARCHIVE_OK || archive_write_open_filename(a, enc(tmp).constData()) != ARCHIVE_OK) {
+        addError(target, QString::fromLocal8Bit(archive_error_string(a)));
+        archive_write_free(a);
+        QFile::remove(tmp);
+        return;
+    }
+
+    QByteArray buf(1 << 16, Qt::Uninitialized);
+    bool ok = true;
+    auto addPath = [&](const QString &path, const QString &rel) {
+        struct stat st;
+        if (::lstat(enc(path).constData(), &st) != 0) {
+            addError(path, errnoText(errno));
+            return;
+        }
+        archive_entry *e = archive_entry_new();
+        archive_entry_copy_stat(e, &st);
+        const QByteArray relEnc = rel.toUtf8();
+        archive_entry_set_pathname_utf8(e, relEnc.constData());
+        if (S_ISLNK(st.st_mode)) {
+            QByteArray target(PATH_MAX, Qt::Uninitialized);
+            const ssize_t n = ::readlink(enc(path).constData(), target.data(), target.size());
+            if (n >= 0) {
+                target.truncate(n);
+                archive_entry_set_symlink(e, target.constData());
+            }
+        }
+        if (archive_write_header(a, e) != ARCHIVE_OK) {
+            addError(path, QString::fromLocal8Bit(archive_error_string(a)));
+        } else if (S_ISREG(st.st_mode)) {
+            QFile f(path);
+            if (f.open(QIODevice::ReadOnly)) {
+                qint64 n;
+                while ((n = f.read(buf.data(), buf.size())) > 0) {
+                    if (m_cancel) {
+                        ok = false;
+                        break;
+                    }
+                    if (archive_write_data(a, buf.constData(), size_t(n)) < 0) {
+                        addError(path, QString::fromLocal8Bit(archive_error_string(a)));
+                        ok = false;
+                        break;
+                    }
+                    m_doneBytes += n;
+                    tick(QFileInfo(path).fileName());
+                }
+            } else {
+                addError(path, QStringLiteral("Couldn't read it"));
+            }
+        }
+        archive_entry_free(e);
+        ++m_doneItems;
+    };
+
+    for (const QString &src : std::as_const(sources)) {
+        if (!ok || m_cancel)
+            break;
+        const QString base = QFileInfo(src).absolutePath();
+        auto relOf = [&base](const QString &p) {
+            return base == QLatin1String("/") ? p.mid(1) : p.mid(base.size() + 1);
+        };
+        addPath(src, relOf(src));
+        if (isRealDir(src)) {
+            QDirIterator it(src, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
+                            QDirIterator::Subdirectories);
+            while (ok && !m_cancel && it.hasNext()) {
+                const QString p = it.next();
+                addPath(p, relOf(p));
+            }
+        }
+    }
+    const bool closed = archive_write_close(a) == ARCHIVE_OK;
+    archive_write_free(a);
+    if (!ok || m_cancel || !closed) {
+        QFile::remove(tmp);
+        return;
+    }
+    if (::rename(enc(tmp).constData(), enc(target).constData()) != 0) {
+        addError(target, errnoText(errno));
+        QFile::remove(tmp);
+        return;
+    }
+    created << target;
+    undoable << target;
+    doneCount = sources.size();
+}
+
 // ============================================================== JobListModel
 
 QVariant JobListModel::data(const QModelIndex &index, int role) const
@@ -915,7 +1358,7 @@ int FileOps::start(FileJob *job, const QString &label)
 {
     const int id = job->id;
     m_running.insert(id, job);
-    static const char *kinds[] = {"copy", "move", "move", "trash", "delete", "restore"};
+    static const char *kinds[] = {"copy", "move", "move", "trash", "delete", "restore", "extract", "compress"};
     JobListModel::Row row;
     row.id = id;
     row.kind = QString::fromLatin1(kinds[job->kind]);
@@ -1001,6 +1444,20 @@ void FileOps::onFinished(int id)
         kind = QStringLiteral("delete");
         if (n > 0 && job->errors.isEmpty())
             emit message(QStringLiteral("Deleted %1").arg(itemsText(n)), false, false);
+        break;
+    case FileJob::Extract:
+        kind = QStringLiteral("extract");
+        if (job->recordUndo && !job->undoable.isEmpty())
+            pushUndo({UndoEntry::Copy, QStringLiteral("Undo extract"), job->undoable, {}, {}});
+        if (job->needsPassphrase) {
+            emit passphraseNeeded(job->sources, job->dest, job->forceFolder, !job->passphrase.isEmpty());
+            job->errors.clear(); // the prompt replaces the error message
+        }
+        break;
+    case FileJob::Compress:
+        kind = QStringLiteral("compress");
+        if (job->recordUndo && !job->undoable.isEmpty())
+            pushUndo({UndoEntry::Copy, QStringLiteral("Undo compress"), job->undoable, {}, {}});
         break;
     case FileJob::Restore:
         kind = QStringLiteral("restore");
@@ -1127,6 +1584,46 @@ int FileOps::emptyTrash()
     return start(job, QStringLiteral("Emptying the Trash"));
 }
 
+bool FileOps::isArchive(const QString &path) const
+{
+    static const QStringList exts{".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz",
+                                  ".tar.zst", ".tar.bz2", ".tbz2", ".tar.lz4", ".tar.lzma", ".gz", ".xz",
+                                  ".zst", ".bz2", ".iso", ".cpio", ".cab", ".lha", ".lzh", ".ar", ".xar",
+                                  ".deb", ".rpm", ".apk", ".jar", ".cbz", ".cbr", ".cb7"};
+    const QString n = QFileInfo(path).fileName().toLower();
+    for (const QString &e : exts)
+        if (n.endsWith(e))
+            return QFileInfo(path).isFile();
+    return false;
+}
+
+int FileOps::extract(const QStringList &archives, const QString &destDir, bool intoFolder,
+                     const QString &passphrase)
+{
+    if (archives.isEmpty())
+        return -1;
+    auto *job = new FileJob(m_nextId++, FileJob::Extract, this);
+    job->sources = archives;
+    job->dest = QDir::cleanPath(destDir);
+    job->forceFolder = intoFolder;
+    job->passphrase = passphrase;
+    return start(job, QStringLiteral("Extracting %1").arg(describe(archives)));
+}
+
+int FileOps::compress(const QStringList &paths, const QString &destDir, const QString &name,
+                      const QString &format, const QString &passphrase)
+{
+    if (paths.isEmpty() || name.trimmed().isEmpty())
+        return -1;
+    auto *job = new FileJob(m_nextId++, FileJob::Compress, this);
+    job->sources = paths;
+    job->dest = QDir::cleanPath(destDir);
+    job->archiveName = name.trimmed();
+    job->archiveFormat = format;
+    job->passphrase = passphrase;
+    return start(job, QStringLiteral("Compressing %1").arg(describe(paths)));
+}
+
 void FileOps::cancel(int jobId)
 {
     if (FileJob *j = m_running.value(jobId))
@@ -1176,6 +1673,70 @@ QString FileOps::rename(const QString &path, const QString &newNameIn)
     return {};
 }
 
+// Renames pairs (from, to) safely: everything to a temporary name first, then to the
+// final names, so swaps (a->b, b->a) and chains work. Rolls back if anything fails.
+static QString renamePairsSafely(const QList<PathPair> &pairs)
+{
+    QList<PathPair> temps;
+    int n = 0;
+    for (const PathPair &p : pairs) {
+        QString tmp;
+        do {
+            tmp = QFileInfo(p.first).absolutePath() + QStringLiteral("/.kansio-rename-%1").arg(n++);
+        } while (lexists(tmp));
+        if (::rename(enc(p.first).constData(), enc(tmp).constData()) != 0) {
+            const QString err = errnoText(errno);
+            for (const PathPair &t : std::as_const(temps))
+                ::rename(enc(t.second).constData(), enc(t.first).constData());
+            return QStringLiteral("“%1”: %2").arg(QFileInfo(p.first).fileName(), err);
+        }
+        temps << PathPair(p.first, tmp);
+    }
+    for (int i = 0; i < pairs.size(); ++i) {
+        if (lexists(pairs[i].second)
+            || ::rename(enc(temps[i].second).constData(), enc(pairs[i].second).constData()) != 0) {
+            const QString err = lexists(pairs[i].second) ? QStringLiteral("Something with that name already exists")
+                                                         : errnoText(errno);
+            // Undo what's done so far, then put the rest back.
+            for (int j = 0; j < i; ++j)
+                ::rename(enc(pairs[j].second).constData(), enc(temps[j].second).constData());
+            for (const PathPair &t : std::as_const(temps))
+                ::rename(enc(t.second).constData(), enc(t.first).constData());
+            return QStringLiteral("“%1”: %2").arg(QFileInfo(pairs[i].first).fileName(), err);
+        }
+    }
+    return {};
+}
+
+QString FileOps::batchRename(const QVariantList &pairsIn)
+{
+    QList<PathPair> pairs;
+    QSet<QString> targets;
+    for (const QVariant &v : pairsIn) {
+        const QVariantList l = v.toList();
+        const QString from = l.value(0).toString();
+        const QString name = l.value(1).toString().trimmed();
+        const QString dir = QFileInfo(from).absolutePath();
+        if (name.isEmpty() || name == QFileInfo(from).fileName())
+            continue;
+        if (name.contains(QLatin1Char('/')) || name == QLatin1String(".") || name == QLatin1String(".."))
+            return QStringLiteral("“%1” isn't a valid name").arg(name);
+        const QString to = joinPath(dir, name);
+        if (targets.contains(to))
+            return QStringLiteral("Two items would both be called “%1”").arg(name);
+        targets.insert(to);
+        pairs << PathPair(from, to);
+    }
+    if (pairs.isEmpty())
+        return {};
+    const QString err = renamePairsSafely(pairs);
+    if (!err.isEmpty())
+        return err;
+    pushUndo({UndoEntry::Rename, QStringLiteral("Undo rename"), {}, pairs, {}});
+    emit message(QStringLiteral("Renamed %1").arg(itemsText(pairs.size())), true, false);
+    return {};
+}
+
 QString FileOps::createFolder(const QString &dir)
 {
     QString path = joinPath(dir, QStringLiteral("New folder"));
@@ -1189,6 +1750,89 @@ QString FileOps::createFolder(const QString &dir)
     return path;
 }
 
+static QString templatesDir()
+{
+    // ~/.config/user-dirs.dirs: XDG_TEMPLATES_DIR="$HOME/Templates"
+    QString config = qEnvironmentVariable("XDG_CONFIG_HOME");
+    if (config.isEmpty()) config = QDir::homePath() + QStringLiteral("/.config");
+    QFile f(config + QStringLiteral("/user-dirs.dirs"));
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        for (const QByteArray &raw : f.readAll().split('\n')) {
+            const QByteArray line = raw.trimmed();
+            if (!line.startsWith("XDG_TEMPLATES_DIR="))
+                continue;
+            QString v = QString::fromUtf8(line.mid(18)).trimmed();
+            if (v.startsWith(QLatin1Char('"')) && v.endsWith(QLatin1Char('"')) && v.size() >= 2)
+                v = v.mid(1, v.size() - 2);
+            v.replace(QLatin1String("$HOME"), QDir::homePath());
+            // Pointing it at home itself means "no templates".
+            if (QDir(v) == QDir::home())
+                return {};
+            return v;
+        }
+    }
+    return QDir::homePath() + QStringLiteral("/Templates");
+}
+
+QVariantList FileOps::templates() const
+{
+    QVariantList out;
+    const QString dir = templatesDir();
+    if (dir.isEmpty())
+        return out;
+    const QFileInfoList list = QDir(dir).entryInfoList(QDir::Files | QDir::Readable, QDir::Name | QDir::IgnoreCase);
+    for (const QFileInfo &fi : list) {
+        if (out.size() >= 12)
+            break;
+        out << QVariantMap{ { QStringLiteral("path"), fi.absoluteFilePath() },
+                            { QStringLiteral("name"), fi.completeBaseName().isEmpty() ? fi.fileName() : fi.completeBaseName() } };
+    }
+    return out;
+}
+
+QString FileOps::createFile(const QString &dir, const QString &templatePath)
+{
+    const QString base = templatePath.isEmpty() ? QStringLiteral("New file.txt") : QFileInfo(templatePath).fileName();
+    const QFileInfo bi(base);
+    const QString stem = bi.completeBaseName().isEmpty() ? base : bi.completeBaseName();
+    const QString ext = bi.completeBaseName().isEmpty() || bi.suffix().isEmpty() ? QString() : QLatin1Char('.') + bi.suffix();
+    QString path = joinPath(dir, base);
+    for (int n = 2; lexists(path) && n < 10000; ++n)
+        path = joinPath(dir, QStringLiteral("%1 %2%3").arg(stem).arg(n).arg(ext));
+    // O_EXCL: never overwrite something that appeared in the meantime.
+    const int fd = ::open(enc(path).constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        emit message(QStringLiteral("Couldn't create a file here: ") + errnoText(errno), false, true);
+        return {};
+    }
+    bool ok = true;
+    if (!templatePath.isEmpty()) {
+        QFile in(templatePath);
+        if (in.open(QIODevice::ReadOnly)) {
+            while (ok && !in.atEnd()) {
+                const QByteArray chunk = in.read(1 << 16);
+                qsizetype done = 0;
+                while (done < chunk.size()) {
+                    const ssize_t w = ::write(fd, chunk.constData() + done, size_t(chunk.size() - done));
+                    if (w < 0) { ok = false; break; }
+                    done += w;
+                }
+            }
+        } else {
+            ok = false;
+        }
+    }
+    ::close(fd);
+    if (!ok) {
+        ::unlink(enc(path).constData());
+        emit message(QStringLiteral("Couldn't copy the template “%1”").arg(QFileInfo(templatePath).fileName()), false, true);
+        return {};
+    }
+    // Undo removes it only while it's still as created (same size), so no work is lost.
+    pushUndo({UndoEntry::NewFile, QStringLiteral("Undo new file"), {path, QString::number(QFileInfo(path).size())}, {}, {}});
+    return path;
+}
+
 void FileOps::undo()
 {
     if (m_undo.isEmpty())
@@ -1198,17 +1842,18 @@ void FileOps::undo()
 
     switch (e.type) {
     case UndoEntry::Rename: {
-        const PathPair p = e.pairs.first();
-        if (lexists(p.first)) {
-            emit message(QStringLiteral("Can't undo: “%1” exists again").arg(QFileInfo(p.first).fileName()),
-                         false, true);
+        QList<PathPair> back;
+        for (const PathPair &p : e.pairs)
+            back << PathPair(p.second, p.first);
+        const QString err = renamePairsSafely(back);
+        if (!err.isEmpty()) {
+            emit message(QStringLiteral("Can't undo the rename: ") + err, false, true);
             return;
         }
-        if (::rename(enc(p.second).constData(), enc(p.first).constData()) != 0) {
-            emit message(QStringLiteral("Can't undo the rename: ") + errnoText(errno), false, true);
-            return;
-        }
-        emit jobDone(-1, QStringLiteral("undo"), QFileInfo(p.first).absolutePath(), {p.first});
+        QStringList restored;
+        for (const PathPair &p : e.pairs)
+            restored << p.first;
+        emit jobDone(-1, QStringLiteral("undo"), QFileInfo(e.pairs.first().first).absolutePath(), restored);
         return;
     }
     case UndoEntry::Links: {
@@ -1217,6 +1862,18 @@ void FileOps::undo()
             if (::lstat(enc(p).constData(), &st) == 0 && S_ISLNK(st.st_mode))
                 ::unlink(enc(p).constData());
         }
+        return;
+    }
+    case UndoEntry::NewFile: {
+        const QString p = e.paths.value(0);
+        const QFileInfo fi(p);
+        if (!fi.exists())
+            return;
+        if (QString::number(fi.size()) != e.paths.value(1)) {
+            emit message(QStringLiteral("Can't undo: the file has been changed since"), false, true);
+            return;
+        }
+        ::unlink(enc(p).constData());
         return;
     }
     case UndoEntry::NewFolder: {

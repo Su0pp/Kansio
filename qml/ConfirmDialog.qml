@@ -11,7 +11,12 @@ Popup {
     property string icon: Icons.deleteForever
     property var onConfirm: null
 
+    function askReplace(t, b, confirmLabel, callback) {
+        ask(t, b, confirmLabel, callback)
+        icon = Icons.fileReplace
+    }
     function ask(t, b, confirmLabel, callback) {
+        icon = Icons.deleteForever
         title = t
         body = b
         confirmText = confirmLabel

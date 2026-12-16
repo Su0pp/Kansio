@@ -71,6 +71,10 @@ Item {
             : root.kind === "usb" ? Icons.usb
             : root.kind === "optical" ? Icons.fileDisc
             : root.kind === "encrypted" ? Icons.locked
+            : root.kind === "phone" ? Icons.android
+            : root.kind === "iphone" ? Icons.appleIos
+            : root.kind === "camera" ? Icons.camera
+            : root.kind === "network" ? Icons.folderNetwork
             : Icons.glyph(root.kind)
         font.family: Theme.iconFont
         font.pixelSize: 19
@@ -78,6 +82,8 @@ Item {
         color: root.active ? Theme.primaryContainerText
              : root.kind === "bookmark" ? Theme.magenta
              : ["drive", "system", "usb", "optical", "encrypted"].indexOf(root.kind) >= 0 ? Theme.cyan
+             : ["phone", "iphone", "camera"].indexOf(root.kind) >= 0 ? Theme.green
+             : root.kind === "network" ? Theme.cyan
              : Theme.blue
         Behavior on color { ColorAnimation { duration: Theme.durEffects } }
     }

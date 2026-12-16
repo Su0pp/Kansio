@@ -35,4 +35,5 @@ public:
 
 private:
     QThreadPool m_pool;
+    QThreadPool m_slowPool; // phones and network shares: one at a time
 };

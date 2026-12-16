@@ -1,4 +1,5 @@
 #include "fshelper.h"
+#include <QMutex>
 
 #include <QClipboard>
 #include <QDateTime>
@@ -278,6 +279,11 @@ int FsHelper::trashCount() const
     return n;
 }
 
+QStringList FsHelper::listNames(const QString &dir) const
+{
+    return QDir(dir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+}
+
 bool FsHelper::isDir(const QString &path) const
 {
     if (isTrashPath(path))
@@ -304,8 +310,58 @@ QString FsHelper::fileName(const QString &path) const
     return QFileInfo(path).fileName();
 }
 
+static QHash<QString, QString> s_volumeNames;
+
+bool FsHelper::isSlowFs(const QString &path)
+{
+    // /proc/mounts, re-read at most every two seconds; longest mount point wins.
+    static QMutex mutex;
+    static QList<QPair<QString, QString>> mounts; // mount point, type
+    static qint64 readAt = 0;
+    QMutexLocker lock(&mutex);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - readAt > 2000) {
+        readAt = now;
+        mounts.clear();
+        QFile f(QStringLiteral("/proc/mounts"));
+        if (f.open(QIODevice::ReadOnly)) {
+            for (const QByteArray &line : f.readAll().split('\n')) {
+                const QList<QByteArray> p = line.split(' ');
+                if (p.size() < 3) continue;
+                QString mp = QString::fromUtf8(p[1]);
+                mp.replace(QLatin1String("\\040"), QLatin1String(" "));
+                mounts.append({ mp, QString::fromUtf8(p[2]) });
+            }
+        }
+    }
+    QString type;
+    int best = -1;
+    for (const auto &m : std::as_const(mounts)) {
+        const QString &mp = m.first;
+        if ((path == mp || path.startsWith(mp.endsWith(QLatin1Char('/')) ? mp : mp + QLatin1Char('/')))
+            && mp.size() > best) {
+            best = int(mp.size());
+            type = m.second;
+        }
+    }
+    static const QStringList slow{ QStringLiteral("fuse.gvfsd-fuse"), QStringLiteral("fuse.sshfs"),
+                                   QStringLiteral("fuse.rclone"), QStringLiteral("fuse.jmtpfs"),
+                                   QStringLiteral("fuse.simple-mtpfs"), QStringLiteral("fuse.ifuse"),
+                                   QStringLiteral("nfs"), QStringLiteral("nfs4"), QStringLiteral("cifs"),
+                                   QStringLiteral("smb3"), QStringLiteral("davfs"), QStringLiteral("fuse.davfs2"),
+                                   QStringLiteral("9p") };
+    return slow.contains(type);
+}
+
+void FsHelper::setVolumeNames(const QHash<QString, QString> &names)
+{
+    s_volumeNames = names;
+}
+
 QString FsHelper::displayName(const QString &path) const
 {
+    if (const auto it = s_volumeNames.constFind(path); it != s_volumeNames.cend())
+        return it.value();
     if (isTrashPath(path))
         return QStringLiteral("Trash");
     if (path == QDir::homePath())
@@ -355,6 +411,15 @@ QVariantList FsHelper::crumbs(const QString &path) const
             && (path == root || path.startsWith(root + QLatin1Char('/')))) {
             base = root;
             baseName = m.value("name").toString();
+            baseKind = QStringLiteral("drive");
+        }
+    }
+    // Phones and shares (GVfs): start at the device, named as in the sidebar.
+    for (auto it = s_volumeNames.cbegin(); it != s_volumeNames.cend(); ++it) {
+        const QString &root = it.key();
+        if (root.size() > base.size() && (path == root || path.startsWith(root + QLatin1Char('/')))) {
+            base = root;
+            baseName = it.value();
             baseKind = QStringLiteral("drive");
         }
     }

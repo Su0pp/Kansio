@@ -1,4 +1,5 @@
 #include "drives.h"
+#include "fshelper.h"
 
 #include <QDBusArgument>
 #include <QDBusMessage>
@@ -113,6 +114,10 @@ Drives::Drives(QObject *parent)
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(120);
     connect(&m_debounce, &QTimer::timeout, this, &Drives::refresh);
+    m_gioDebounce.setSingleShot(true);
+    m_gioDebounce.setInterval(150);
+    connect(&m_gioDebounce, &QTimer::timeout, this, &Drives::gioCollect);
+    gioInit();
 
     if (m_bus.isConnected()) {
         m_bus.connect(kService, kRoot, QStringLiteral("org.freedesktop.DBus.ObjectManager"),
@@ -205,6 +210,7 @@ void Drives::setBusy(const QString &id, bool busy)
 
 void Drives::refresh()
 {
+    scheduleGio();
     if (!m_bus.isConnected()) {
         if (m_available) {
             m_available = false;
@@ -351,6 +357,26 @@ void Drives::onObjects(const QVariant &reply)
     bool sameIds = rows.size() == m_rows.size();
     for (int i = 0; sameIds && i < rows.size(); ++i)
         sameIds = rows[i].id == m_rows[i].id;
+    m_udisksRows = rows;
+    publish();
+    if (!m_available) {
+        m_available = true;
+        emit availableChanged();
+    }
+}
+
+void Drives::publish()
+{
+    QList<Row> rows = m_udisksRows;
+    rows << m_gioRows; // phones and shares after the drives
+    QHash<QString, QString> names;
+    for (const Row &r : std::as_const(m_gioRows))
+        if (r.mounted && !r.mountPoint.isEmpty())
+            names.insert(r.mountPoint, r.name);
+    FsHelper::setVolumeNames(names);
+    bool sameIds = rows.size() == m_rows.size();
+    for (int i = 0; sameIds && i < rows.size(); ++i)
+        sameIds = rows[i].id == m_rows[i].id;
     if (sameIds) {
         m_rows = rows;
         if (!m_rows.isEmpty())
@@ -360,10 +386,6 @@ void Drives::onObjects(const QVariant &reply)
         m_rows = rows;
         endResetModel();
         emit countChanged();
-    }
-    if (!m_available) {
-        m_available = true;
-        emit availableChanged();
     }
 }
 
@@ -403,6 +425,10 @@ void Drives::callAsync(const QString &path, const QString &iface, const QString 
 
 void Drives::mount(const QString &id)
 {
+    if (id.startsWith(QLatin1String("gio:"))) {
+        gioMount(id);
+        return;
+    }
     const int i = indexOf(id);
     if (i < 0)
         return;
@@ -435,6 +461,10 @@ void Drives::mount(const QString &id)
 
 void Drives::unmount(const QString &id)
 {
+    if (id.startsWith(QLatin1String("gio:"))) {
+        gioUnmount(id, false);
+        return;
+    }
     const int i = indexOf(id);
     if (i < 0 || !m_rows.at(i).mounted)
         return;
@@ -490,6 +520,10 @@ void Drives::unlock(const QString &id, const QString &passphrase)
 
 void Drives::eject(const QString &id)
 {
+    if (id.startsWith(QLatin1String("gio:"))) {
+        gioUnmount(id, true);
+        return;
+    }
     const int i = indexOf(id);
     if (i < 0)
         return;

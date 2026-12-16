@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QFileInfo>
 #include <QSettings>
 #include <QVariant>
 #include <QtQml/qqmlregistration.h>
@@ -37,6 +38,15 @@ public:
     Q_INVOKABLE QString normalize(const QString &path) const { return normalizePath(path); }
     Q_INVOKABLE QString parent(const QString &path) const { return parentPath(path); }
     Q_INVOKABLE bool isDir(const QString &path) const;
+    // Names for mount points that aren't plain folders (a phone's GVfs folder is called
+    // "mtp:host=…"); set by Drives, used for the path bar and titles.
+    static void setVolumeNames(const QHash<QString, QString> &names);
+    // On a phone, a network share or another remote filesystem (GVfs's FUSE folder, sshfs,
+    // rclone, NFS, SMB): every file access is a round trip, so Kansio does less there.
+    static bool isSlowFs(const QString &path);
+    Q_INVOKABLE bool exists(const QString &path) const { return QFileInfo::exists(path) || QFileInfo(path).isSymLink(); }
+    // Every name in a folder (hidden ones included).
+    Q_INVOKABLE QStringList listNames(const QString &dir) const;
     Q_INVOKABLE QString prettyPath(const QString &path) const;
     Q_INVOKABLE QString fileName(const QString &path) const;
     // Human name for a folder: "Home", "Trash", "Computer", or its name.

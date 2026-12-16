@@ -5,7 +5,7 @@ A Linux file manager in the Tokyo Night + Material 3 Expressive style. C++ / Qt 
 ## Build (Arch)
 
 ```sh
-sudo pacman -S --needed qt6-base qt6-declarative cmake
+sudo pacman -S --needed qt6-base qt6-declarative libarchive cmake
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ./build/kansio            # or: ./build/kansio ~/Downloads
@@ -146,6 +146,188 @@ it prints what your mouse sends.
 - Results stay usable: open, rename, copy, trash, Quick Look; F5 reruns the search;
   Esc or closing the search goes back to the folder. Up to 5000 results are shown
 
+### 8.1
+- Button left of the back arrow shows / hides the sidebar (F9). It and the back / forward / up
+  arrows stay in the same spot whether the sidebar is open or not
+
+## Stage 9 — archives, batch rename
+
+- Right-click archives (zip, tar.*, 7z, rar, iso, …) → "Extract here" or "Extract to folder".
+  An archive with one top-level item extracts straight next to it; anything else goes into
+  a folder named after the archive, so nothing spills out. If that name is already taken you
+  get the same question as when copying: Merge into it (files in both are asked about one by
+  one, with "do this for every conflict"), Keep both (a " (2)" name) or Skip
+- Password-protected archives ask for the password (and ask again if it's wrong)
+- Entries that try to escape the folder (`../` or absolute paths) are kept inside or skipped
+- Right-click → "Compress…": zip, tar.zst, tar.gz, tar.xz or 7z; zip can be password
+  protected (AES-256). Runs as a job with progress and Cancel, like copies
+- Select several items and press F2 (or "Rename N items…"): find & replace (match case,
+  regex, include extension), numbering (`#` = number, `###` pads to 001, `*` = old name,
+  start number) or change case. Live preview flags clashes; Ctrl+Z undoes the whole batch
+
+## Stage 10 — split view
+
+- F3 (or the toolbar button) splits the current tab into two folders side by side; the new side
+  starts on the same folder. Each tab has its own split
+- The side you last clicked is active (highlighted header): the path bar, toolbar, search,
+  details pane and shortcuts act on it. F6 switches sides
+- Shift+F5 / Shift+F6, or right-click → "Copy / Move to other side", copies or moves the selection
+  to the other folder; what arrives gets selected there. Dragging between sides works too
+- Right-click empty space: "Show on other side", "Swap sides", "Close split view"
+- F3 again closes the side you're not using. Splits are remembered with the session
+
+## Stage 11 — wallpaper colours (shell-new)
+
+- Kansio's colours follow the wallpaper shell-new set on the monitor its window is on, and
+  change live (a short fade) when you pick another wallpaper in shell-new's switcher
+- One colour is picked from the wallpaper (the most vivid hue that covers a fair part of it).
+  Accents and surfaces are turned to that hue, keeping Tokyo Night's lightness, so text
+  contrast stays the same; red, green, yellow and the other meaning colours only lean
+  towards it. A grey wallpaper gives a quiet, nearly colourless theme
+- Settings → Colours: Wallpaper or Tokyo Night (remembered)
+- Where the wallpaper comes from, first match wins:
+  1. `~/.local/state/shell-new/palette.json` — `{"source": "#rrggbb"}` (or
+     `{"source": {"DP-1": "#…", "": "#…"}}` per monitor). Lets shell-new hand over the exact
+     colour it uses, once it has its own wallpaper theme
+  2. `~/.local/state/shell-new/wallpapers` — shell-new's `MONITOR|/path` lines
+  3. `hyprctl hyprpaper listactive`
+- Video wallpapers work too (one frame through `ffmpeg`). With no wallpaper found it stays
+  Tokyo Night
+
+### 11.1 — settings
+- Gear button at the right of the toolbar, or Ctrl+, opens Settings. Changes apply at once:
+  colours (with the colour picked from the wallpaper), grid or list, icon size, thumbnails,
+  hidden files, sort order, sidebar, details pane, and whether last session's tabs come back
+
+### 11.2
+- Settings → Files → "Search in": whether a new search starts in this folder or in subfolders too
+
+## Stage 12 — Kansio as the system file picker
+
+When an app asks for a file through xdg-desktop-portal (Flatpaks, Firefox, GTK/Qt apps set up to
+use the portal), you get a Kansio window: sidebar, bookmarks, tabs, search, split view, Quick
+Look, thumbnails, all of it, plus a bar along the bottom:
+
+- **Open:** pick one file, or several when the app allows it (Ctrl/Shift-click, selection box).
+  Double-click or Enter picks; a selected folder is entered instead
+- **Save:** a Name field (the name is pre-filled and its stem selected). Clicking a file copies its
+  name. An existing name asks before replacing; a folder name goes into that folder
+- **Folders:** only folders are shown; "Select" takes the selected folder, or the one you're in
+- **File types:** the app's filters (`Images`, `*.png`, `image/*` …) as a chip with a menu; files
+  that don't match are hidden
+- **App options** (e.g. an encoding, a checkbox) show as chips and are passed back
+- Esc (with nothing selected) or closing the window cancels. The next picker starts where the last
+  one finished, unless the app asks for a folder
+- Picker windows have the app id `kansio-picker`, so a window rule can float and size them
+
+### Setting it up (Hyprland)
+
+1. Install with the `/usr` prefix, so xdg-desktop-portal and D-Bus find the backend:
+   ```sh
+   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+   cmake --build build -j && sudo cmake --install build
+   ```
+   This adds `/usr/share/xdg-desktop-portal/portals/kansio.portal` and a D-Bus service that
+   starts `kansio --portal` on demand.
+2. Tell xdg-desktop-portal to use it for file choosing, in
+   `~/.config/xdg-desktop-portal/hyprland-portals.conf`:
+   ```ini
+   [preferred]
+   default=hyprland;gtk
+   org.freedesktop.impl.portal.FileChooser=kansio
+   ```
+3. `systemctl --user restart xdg-desktop-portal`
+4. Firefox: `about:config` → `widget.use-xdg-desktop-portal.file-picker` = `1`.
+   GTK apps: `GTK_USE_PORTAL=1`. Qt apps: `QT_QPA_PLATFORMTHEME=xdgdesktopportal`.
+   Flatpaks use the portal already.
+
+To try it without the portal: `kansio --pick open|save|folder [--multiple] [--filename NAME]
+[--folder DIR] [--filter 'Images|*.png;image/*']` prints the picked paths.
+
+### 12.2
+- Right-click a Places entry: Open, Open in new tab
+
+### 12.3 — more thumbnails
+- Kansio now makes these previews itself:
+  - documents with a preview saved inside: LibreOffice (odt, ods, odp, odg…), MS Office
+    (docx/xlsx/pptx, when saved with a preview), Krita, OpenRaster, 3MF print files
+  - EPUB covers, comic books (cbz, cbr, cb7: the first page)
+  - Windows programs and libraries (exe, dll): their own icon
+  - .desktop launchers: the app's icon from your icon theme
+  - fonts (ttf, otf…): an "Aa" sample card
+  - Blender files: the preview Blender saved (uncompressed .blend only)
+- Without a system thumbnailer installed, videos fall back to `ffmpeg` and PDFs to `pdftoppm`
+  (poppler). SVG icons and images need `qt6-svg`
+- Every file type except text and source code now asks for a thumbnail, so anything your
+  system's thumbnailers (`/usr/share/thumbnailers`) can do shows up too
+- Files that failed before are tried again once
+
+### 12.4
+- Folder sizes are counted like `du -x`: only the folder's own drive (so `/` no longer adds
+  up /proc, /sys or other mounted drives), symlinks not followed, hard-linked files counted once
+
+### 12.5
+- Opening files no longer goes through xdg-open / the portal (which could ask for an app even
+  with a default set). Kansio reads your defaults (`mimeapps.list`, also what "Always use" in
+  Open with… sets) and starts the app itself; several files for one app open in one go.
+  Files no app is registered for get the Open with… chooser
+
+### 12.6
+- The picker backend now also installs a systemd user service (`kansio-portal.service`), which
+  D-Bus starts it through, like the other portal backends: it runs with the session's
+  environment, restarts if it crashes, and logs to the journal (`journalctl --user -u kansio-portal`)
+- If it's started without `WAYLAND_DISPLAY` (D-Bus activated before Hyprland shared its
+  environment), it finds the Wayland socket itself instead of failing to start
+- After installing: `systemctl --user daemon-reload && systemctl --user restart xdg-desktop-portal`
+
+### 12.7.2 — faster on phones and network shares
+- Folders on phones and shares (GVfs, sshfs, rclone, NFS, SMB) no longer count what's in every
+  subfolder before showing (the list view shows "—"), the details pane counts only the top level
+  there, thumbnails for them load one at a time on their own queue and skip files over 64 MB
+- Thumbnails that scrolled away or belong to a folder you left are dropped before they're read
+
+### 12.7.1
+- Android phones and cameras show up (they were mistaken for USB drives and left to UDisks2)
+
+### 12.7 — phones, cameras and network shares
+- Android phones (MTP), iPhones/iPads (AFC), cameras (PTP) and network shares mounted through
+  GVfs (smb, sftp, ftp, WebDAV… e.g. from Nautilus or `gio mount`) show under Drives, like in
+  Nautilus and Thunar. Click to connect and open, ⏏ to disconnect
+- They're browsed through GVfs's folder view (`/run/user/UID/gvfs/…`); the path bar and window
+  title use the device's name
+- Needs `gvfs` plus `gvfs-mtp` (Android), `gvfs-afc` (iPhone), `gvfs-gphoto2` (cameras),
+  `gvfs-smb` (Windows shares). Builds without GIO still work, just without these
+- Android: unlock the phone and pick "File transfer" in its USB notification. iPhone: unlock it
+  and tap "Trust"
+
+### 12.8 — better app suggestions
+- A default set for "any file" (`application/octet-stream`, which nearly every type sits under)
+  no longer becomes the app for every file without a default of its own
+- A parent type's default (text/plain's editor for a script) is only used when that app works
+  with this kind of file
+- Suggestions are ordered by fit: apps for this exact type first, then apps made for this kind
+  of file (editors and IDEs for text and code, viewers for pictures, players for audio and
+  video), and apps that only reach the file through some distant parent type last
+
+### 12.9
+- Right-click empty space → **New file** (Ctrl+Alt+N): an empty "New file.txt", straight into
+  renaming. Files in your Templates folder (`XDG_TEMPLATES_DIR`, usually `~/Templates`) show
+  as "New <template>" and are copied in. Ctrl+Z removes a new file while it's unchanged
+- Picker: a folder with nothing pickable now says so ("No folders here", "No matching files
+  here") instead of pointing at Ctrl+H; that hint only shows when hidden items would help
+
+### 12.10
+- Kansio has its own app icon (installed to the hicolor theme as `kansio`, SVG plus PNG sizes)
+
+### 12.11 — memory
+- The picker backend (`kansio --portal`) quits after a minute with no picker open, instead of
+  keeping a whole Qt Quick + graphics driver setup in memory; D-Bus starts it again on the next
+  file dialog
+- After a few idle seconds Kansio runs the JavaScript garbage collector, drops unused compiled
+  components and returns freed heap memory to the system
+- Settings → Window → "Draw without the GPU": software rendering, roughly a third of the memory
+  (most of what a Qt Quick app "uses" is the graphics driver), applies at the next start
+
 ## Keys
 
 | Key | Action |
@@ -174,4 +356,11 @@ it prints what your mouse sends.
 | Ctrl+I | Details pane |
 | Space | Quick Look |
 | Ctrl+D | Bookmark current folder |
+| Ctrl+, | Settings |
+| Ctrl+Alt+N | New file |
+| F9 | Show / hide sidebar |
+| F3 | Split view on / off |
+| F6 | Switch side (split view) |
+| Shift+F5 / Shift+F6 | Copy / move to other side |
+| F2 with several selected | Batch rename |
 | Ctrl+Q | Quit |

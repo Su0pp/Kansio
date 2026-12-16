@@ -11,6 +11,9 @@
 // Drives and partitions from UDisks2 (the service GNOME/KDE/Thunar use to mount
 // things without root). Lists removable media and non-system partitions,
 // mounted or not, and can mount, unmount, unlock (LUKS) and safely remove them.
+// Phones (Android over MTP, iPhone over AFC), cameras (PTP) and mounted network shares
+// come from GVfs through GIO, as in Nautilus and Thunar; they are browsed through GVfs's
+// FUSE folder (/run/user/UID/gvfs/…). Their ids start with "gio:".
 class Drives : public QAbstractListModel
 {
     Q_OBJECT
@@ -56,6 +59,7 @@ signals:
 
 private slots:
     void scheduleRefresh();
+    void scheduleGioRefresh() { scheduleGio(); }
 
 private:
     struct Row {
@@ -65,9 +69,21 @@ private:
         QString cleartext;   // encrypted: unlocked device object path, "/" when locked
         qint64 total = 0, free = 0;
         bool mounted = false, canEject = false, locked = false, busy = false, encrypted = false;
+        bool gio = false;
     };
 
     void onObjects(const QVariant &reply);
+    // Shows UDisks rows and GVfs rows together.
+    void publish();
+    // GVfs (drives_gio.cpp); all no-ops when built without GIO.
+    void gioInit();
+    void gioCollect();
+    void gioMount(const QString &id);
+    void gioUnmount(const QString &id, bool eject);
+    void scheduleGio();
+    QList<Row> m_udisksRows, m_gioRows;
+    void *m_gioMonitor = nullptr;
+    QTimer m_gioDebounce;
     int indexOf(const QString &id) const;
     void setBusy(const QString &id, bool busy);
     void callAsync(const QString &path, const QString &iface, const QString &method,

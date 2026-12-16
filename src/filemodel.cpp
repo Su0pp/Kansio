@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QElapsedTimer>
 #include <QRegularExpression>
+#include <QMimeDatabase>
+#include "apps.h"
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -144,6 +146,9 @@ DirListing listDirectory(const QString &path, int generation, QHash<QString, QSt
         return out;
     }
 
+    // Phones and network shares: counting what's in every subfolder means listing each
+    // one over the wire before the folder can show. Skip it there ("—" in the list view).
+    const bool slow = FsHelper::isSlowFs(path);
     QDir dir(path);
     const auto infos = dir.entryInfoList(
         QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::NoSort);
@@ -158,7 +163,7 @@ DirListing listDirectory(const QString &path, int generation, QHash<QString, QSt
         e.mtime = fi.lastModified().toMSecsSinceEpoch();
         if (e.isDir) {
             e.special = specials.value(e.path);
-            e.childCount = fi.isReadable() ? countChildren(e.path) : -1;
+            e.childCount = slow || !fi.isReadable() ? -1 : countChildren(e.path);
         } else {
             e.size = fi.size();
             // ".bashrc" has no extension; only treat text after a later dot as one.
@@ -324,8 +329,10 @@ void FileModel::activate(int index)
     const FileEntry &e = m_visible.at(index);
     if (e.isDir)
         navigate(e.path);
+    else if (m_pickMode)
+        emit fileActivated({ e.path });
     else
-        FsHelper::openPathStatic(e.path);
+        openFiles({ e.path });
 }
 
 void FileModel::activateSelection()
@@ -341,9 +348,31 @@ void FileModel::activateSelection()
         return;
     }
     // Several items: open the files, ignore folders (entering many folders makes no sense).
+    if (m_pickMode) {
+        QStringList files;
+        for (int r : rows)
+            if (!m_visible.at(r).isDir)
+                files << m_visible.at(r).path;
+        if (!files.isEmpty())
+            emit fileActivated(files);
+        return;
+    }
+    QStringList files;
     for (int r : rows)
         if (!m_visible.at(r).isDir)
-            FsHelper::openPathStatic(m_visible.at(r).path);
+            files << m_visible.at(r).path;
+    openFiles(files);
+}
+
+void FileModel::openFiles(const QStringList &paths)
+{
+    if (paths.isEmpty())
+        return;
+    // Kansio's own default-app lookup (mimeapps.list), so a default set in "Open with…"
+    // is used straight away. Files no app is registered for get the "Open with" chooser.
+    const QStringList left = Apps::instance()->openWithDefaults(paths);
+    if (!left.isEmpty())
+        emit openWithRequested(left);
 }
 
 // ---------------------------------------------------------------- loading
@@ -464,6 +493,8 @@ QVector<FileEntry> FileModel::buildVisible() const
             continue;
         if (!m_filter.isEmpty() && !e.name.contains(m_filter, Qt::CaseInsensitive))
             continue;
+        if (!passesPick(e))
+            continue;
         v.push_back(e);
     }
     std::sort(v.begin(), v.end(), [this](const FileEntry &a, const FileEntry &b) {
@@ -578,6 +609,83 @@ void FileModel::setShowHidden(bool v)
     resetVisible();
     pruneSelection();
     emit viewReset(true);
+}
+
+bool FileModel::passesPick(const FileEntry &e) const
+{
+    if (e.isDir)
+        return true;
+    if (m_dirsOnly)
+        return false;
+    if (m_pickGlobs.isEmpty() && m_pickMimes.isEmpty())
+        return true;
+    for (const QRegularExpression &rx : m_pickGlobs)
+        if (rx.match(e.name).hasMatch())
+            return true;
+    if (m_pickMimes.isEmpty())
+        return false;
+    // By name first (fast); the content is only sniffed when the name says nothing.
+    static QMimeDatabase db;
+    QMimeType mt = db.mimeTypeForFile(e.path, QMimeDatabase::MatchExtension);
+    if (mt.isDefault())
+        mt = db.mimeTypeForFile(e.path);
+    for (const QString &m : m_pickMimes) {
+        if (m.endsWith(QLatin1String("/*"))) {
+            const QString group = m.left(m.size() - 1);
+            if (mt.name().startsWith(group))
+                return true;
+            for (const QString &parent : mt.allAncestors())
+                if (parent.startsWith(group))
+                    return true;
+        } else if (mt.inherits(m)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void FileModel::setPickMode(bool v)
+{
+    if (m_pickMode == v)
+        return;
+    m_pickMode = v;
+    emit pickChanged();
+}
+
+void FileModel::setPickPatterns(const QStringList &p)
+{
+    if (m_pickPatterns == p)
+        return;
+    m_pickPatterns = p;
+    m_pickGlobs.clear();
+    m_pickMimes.clear();
+    for (const QString &x : p) {
+        if (x.contains(QLatin1Char('/'))) {
+            m_pickMimes << x.toLower();
+        } else if (!x.isEmpty() && x != QLatin1String("*")) {
+            m_pickGlobs << QRegularExpression(QRegularExpression::wildcardToRegularExpression(x),
+                                              QRegularExpression::CaseInsensitiveOption);
+        } else if (x == QLatin1String("*")) {
+            m_pickGlobs.clear();
+            m_pickMimes.clear();
+            break; // "everything"
+        }
+    }
+    emit pickChanged();
+    resetVisible();
+    pruneSelection();
+    emit viewReset(false);
+}
+
+void FileModel::setDirsOnly(bool v)
+{
+    if (m_dirsOnly == v)
+        return;
+    m_dirsOnly = v;
+    emit pickChanged();
+    resetVisible();
+    pruneSelection();
+    emit viewReset(false);
 }
 
 void FileModel::setFilter(const QString &f)

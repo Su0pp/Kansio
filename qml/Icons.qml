@@ -32,6 +32,17 @@ QtObject {
     readonly property string eject:       g(0xF01EA)
     readonly property string plus:        g(0xF0415)
     readonly property string sidePanel:   g(0xF06FE)
+    readonly property string sidebarLeft: g(0xF06FD)
+    readonly property string splitView:   g(0xF0BCC)
+    readonly property string palette:     g(0xF03D8)
+    readonly property string filter:      g(0xF0232)
+    readonly property string chevronDown: g(0xF0140)
+    readonly property string fileReplace: g(0xF0B32)
+    readonly property string settings:    g(0xF0493)
+    readonly property string zoomIn:      g(0xF06ED)
+    readonly property string minus:       g(0xF0374)
+    readonly property string swapSides:   g(0xF04E1)
+    readonly property string fileMove:    g(0xF0AB9)
     readonly property string info:        g(0xF02FD)
     readonly property string newTab:      g(0xF075C)
     readonly property string cut:         g(0xF0190)
@@ -45,6 +56,8 @@ QtObject {
     readonly property string openWith:    g(0xF03CC)
     readonly property string rename:      g(0xF0455)
     readonly property string newFolder:   g(0xF0257)
+    readonly property string newFile:     g(0xF0752)
+    readonly property string memory:      g(0xF035B)
     readonly property string folderOpen:  g(0xF0770)
     readonly property string checkOn:     g(0xF0132)
     readonly property string checkOff:    g(0xF0131)
@@ -60,6 +73,10 @@ QtObject {
     readonly property string bookmark:    g(0xF00C0)
     readonly property string harddisk:    g(0xF02CA)
     readonly property string usb:         g(0xF129E)
+    readonly property string android:     g(0xF0032)
+    readonly property string appleIos:    g(0xF0037)
+    readonly property string camera:      g(0xF0100)
+    readonly property string folderNetwork: g(0xF0870)
     readonly property string computer:    g(0xF0379)
 
     // Files
@@ -219,6 +236,14 @@ QtObject {
         case "json": case "code": return Theme.green1
         }
         return Theme.dark5
+    }
+
+    // Plain text and source files never get a picture; everything else is worth asking
+    // for once (a miss is remembered in the thumbnail cache's fail folder).
+    function mayHaveThumb(kind) {
+        if (["text", "md", "json", "code", "config", "shell", "key", "db", "file-text"].indexOf(kind) >= 0) return false
+        for (const s in langs) if (langs[s] === kind) return false
+        return true
     }
 
     function kindLabel(kind, suffix) {

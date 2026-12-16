@@ -17,6 +17,10 @@
 #include <QStandardPaths>
 #include <QStringDecoder>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QSet>
+
+#include <dirent.h>
+#include <sys/stat.h>
 
 #include <grp.h>
 #include <pwd.h>
@@ -515,6 +519,25 @@ void FileInfoLoader::setPaths(const QStringList &paths)
             return;
         }
 
+        // Phones and network shares: a full count means listing every folder underneath
+        // over the wire. Count only the top level there, and leave the size out.
+        bool allSlow = true;
+        for (const QString &d : std::as_const(dirsToCount))
+            allSlow = allSlow && FsHelper::isSlowFs(d);
+        if (allSlow) {
+            qint64 files = paths.size() == 1 ? 0 : directFiles, dirs = paths.size() == 1 ? 0 : directDirs;
+            for (const QString &d : std::as_const(dirsToCount)) {
+                const QFileInfoList list = QDir(d).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+                for (const QFileInfo &fi : list)
+                    (fi.isDir() ? dirs : files) += 1;
+            }
+            info["files"] = files;
+            info["folders"] = dirs;
+            info["shallow"] = true;
+            post(info, false);
+            return;
+        }
+
         // Recursive count, with progress every 200 ms so big folders feel alive.
         post(info, true);
         Count c;
@@ -523,31 +546,67 @@ void FileInfoLoader::setPaths(const QStringList &paths)
         c.folders = paths.size() == 1 ? 0 : directDirs;
         QElapsedTimer tick;
         tick.start();
+        // Walked by hand, like `du -x`: stays on the folder's own filesystem (so "/" doesn't
+        // wander into /proc, /sys or other drives, where /proc/kcore alone "is" 128 TB),
+        // never follows symlinks, and counts a hard-linked file once.
+        QSet<QPair<quint64, quint64>> seenInodes;
+        bool aborted = false;
         for (const QString &d : std::as_const(dirsToCount)) {
-            QDirIterator it(d, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
-                            QDirIterator::Subdirectories); // doesn't follow symlinked folders
-            while (it.hasNext()) {
-                it.next();
-                const QFileInfo f = it.fileInfo();
-                if (f.isDir() && !f.isSymLink())
-                    ++c.folders;
-                else {
-                    ++c.files;
-                    if (!f.isSymLink())
-                        c.bytes += f.size();
+            struct stat rootSt;
+            if (::lstat(QFile::encodeName(d).constData(), &rootSt) != 0)
+                continue;
+            const dev_t dev = rootSt.st_dev;
+            QList<QByteArray> stack{ QFile::encodeName(d) };
+            while (!stack.isEmpty() && !aborted) {
+                const QByteArray dir = stack.takeLast();
+                DIR *dp = ::opendir(dir.constData());
+                if (!dp)
+                    continue;
+                while (dirent *de = ::readdir(dp)) {
+                    const char *n = de->d_name;
+                    if (n[0] == '.' && (n[1] == 0 || (n[1] == '.' && n[2] == 0)))
+                        continue;
+                    QByteArray child = dir;
+                    if (!child.endsWith('/'))
+                        child += '/';
+                    child += n;
+                    struct stat st;
+                    if (::lstat(child.constData(), &st) != 0)
+                        continue;
+                    if (S_ISDIR(st.st_mode)) {
+                        ++c.folders;
+                        if (st.st_dev == dev)
+                            stack.append(child); // another drive mounted here: counted, not entered
+                    } else {
+                        ++c.files;
+                        if (S_ISREG(st.st_mode) && st.st_dev == dev) {
+                            if (st.st_nlink > 1) {
+                                const auto key = qMakePair(quint64(st.st_dev), quint64(st.st_ino));
+                                if (seenInodes.contains(key))
+                                    continue;
+                                seenInodes.insert(key);
+                            }
+                            c.bytes += st.st_size;
+                        }
+                    }
+                    if ((c.files & 255) == 0 && stale()) {
+                        aborted = true;
+                        break;
+                    }
+                    if (tick.elapsed() > 200) {
+                        tick.restart();
+                        QVariantMap partial = info;
+                        partial["size"] = c.bytes;
+                        partial["files"] = c.files;
+                        partial["folders"] = c.folders;
+                        post(partial, true);
+                    }
                 }
-                if ((c.files & 255) == 0 && stale())
-                    return;
-                if (tick.elapsed() > 200) {
-                    tick.restart();
-                    QVariantMap partial = info;
-                    partial["size"] = c.bytes;
-                    partial["files"] = c.files;
-                    partial["folders"] = c.folders;
-                    post(partial, true);
-                }
+                ::closedir(dp);
             }
         }
+        if (aborted)
+            return;
         info["size"] = c.bytes;
         info["files"] = c.files;
         info["folders"] = c.folders;

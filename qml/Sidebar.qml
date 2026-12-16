@@ -13,6 +13,7 @@ Item {
     signal driveEject(string id)
     signal driveMenu(string id, real x, real y)
     signal bookmarkMenu(string path, string name, real x, real y)
+    signal placeMenu(string path, real x, real y)
     // True while a drag that started in Kansio is in progress (shows the bookmark drop zone).
     property bool dragActive: false
 
@@ -128,6 +129,7 @@ Item {
                     detail: modelData.kind === "trash" && root.trashCount > 0 ? String(root.trashCount) : ""
                     onClicked: root.navigateTo(modelData.path)
                     onMiddleClicked: root.openInNewTab(modelData.path)
+                    onMenuRequested: (x, y) => root.placeMenu(modelData.path, x, y)
                     onFilesDropped: (urls) => root.dropOn(urls, modelData.path)
                 }
             }
