@@ -15,7 +15,16 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed base-devel cmake git pkgconf \
             qt6-base qt6-declarative libarchive glib2
-      - uses: actions/checkout@v4
+      # actions/checkout can't fetch from SHA-256 repositories (this one is), so check out
+      # with plain git, which handles both hash formats.
+      - name: Check out
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git clone --quiet --no-checkout --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null || git fetch --quiet origin "$GITHUB_REF"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log --oneline -1
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
       - name: Build
@@ -46,7 +55,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake g++ pkg-config \
             qt6-base-dev qt6-declarative-dev libarchive-dev libglib2.0-dev
-      - uses: actions/checkout@v4
+      # actions/checkout can't fetch from SHA-256 repositories (this one is), so check out
+      # with plain git, which handles both hash formats.
+      - name: Check out
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git clone --quiet --no-checkout --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null || git fetch --quiet origin "$GITHUB_REF"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log --oneline -1
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
@@ -63,7 +81,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake g++ pkg-config \
             qt6-base-dev qt6-declarative-dev libarchive-dev
-      - uses: actions/checkout@v4
+      # actions/checkout can't fetch from SHA-256 repositories (this one is), so check out
+      # with plain git, which handles both hash formats.
+      - name: Check out
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git clone --quiet --no-checkout --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null || git fetch --quiet origin "$GITHUB_REF"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log --oneline -1
       - name: Configure (GIO switched off)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKANSIO_WITH_GIO=OFF
       - name: Build
