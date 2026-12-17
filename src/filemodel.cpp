@@ -835,6 +835,15 @@ QVariantMap FileModel::get(int i) const
     };
 }
 
+QStringList FileModel::names() const
+{
+    QStringList out;
+    out.reserve(m_visible.size());
+    for (const FileEntry &e : m_visible)
+        out << e.name;
+    return out;
+}
+
 int FileModel::indexOfPrefix(const QString &prefix, int from) const
 {
     const int n = m_visible.size();

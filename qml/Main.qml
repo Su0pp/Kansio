@@ -822,6 +822,153 @@ ApplicationWindow {
         }
     }
 
+
+    // ---------------------------------------------------------------- command palette
+
+    // Everything the palette can run right now. Things that need a selection only appear
+    // with one; labels follow the state ("Show hidden files" / "Hide hidden files").
+    function paletteCommands() {
+        const sel = fileModel.selectedPaths()
+        const n = sel.length
+        const trash = fileModel.isTrash
+        const first = n ? fileModel.get(fileModel.indexOfPath(sel[0])) : ({})
+        const singleDir = n === 1 && first.isDir
+        const here = fileModel.isSearch ? (n ? Fs.parent(sel[0]) : fileModel.path) : fileModel.path
+        const c = []
+        const add = (id, label, icon, run, extra) => c.push(Object.assign({ id: id, label: label, icon: icon, run: run }, extra || {}))
+
+        // Selection
+        if (n) {
+            add("open", n === 1 ? "Open “" + first.name + "”" : "Open " + n + " items", singleDir ? Icons.folderOpen : Icons.openWith,
+                () => fileModel.activateSelection(), { shortcut: "Enter" })
+            if (!trash) {
+                add("openWith", "Open with…", Icons.fileApp, () => openWithDialog.show(sel), { keywords: "application app" })
+                if (n === 1) add("quickLook", "Quick look", Icons.eye, openQuickLook, { shortcut: "Space", keywords: "preview" })
+                add("rename", n === 1 ? "Rename" : "Rename " + n + " items…", Icons.rename, renameSelection, { shortcut: "F2", keywords: "batch" })
+                add("cut", "Cut", Icons.cut, () => copySelection(true), { shortcut: "Ctrl+X" })
+                add("copy", "Copy", Icons.copy, () => copySelection(false), { shortcut: "Ctrl+C" })
+                add("copyPath", n === 1 ? "Copy path" : "Copy paths", Icons.link, () => Fs.copyText(sel.join("\n")))
+                add("compress", "Compress…", Icons.fileArchive, () => compressDialog.show(sel, here), { keywords: "zip archive 7z tar" })
+                if (sel.every(p => FileOps.isArchive(p))) {
+                    add("extractHere", "Extract here", Icons.fileArchive, () => FileOps.extract(sel, here, false), { keywords: "unzip unpack" })
+                    add("extractFolder", "Extract to a folder", Icons.newFolder, () => FileOps.extract(sel, here, true), { keywords: "unzip unpack" })
+                }
+                add("permissions", "Permissions…", Icons.locked, () => permissionsDialog.show(sel), { keywords: "chmod chown owner access" })
+                if (singleDir) add("openTab", "Open in new tab", Icons.newTab, () => openTab(first.filePath, false))
+                if (win.split && win.otherIsFolder) {
+                    add("copyOther", "Copy to other side", Icons.copy, () => copyToOther(false), { shortcut: "Shift+F5" })
+                    add("moveOther", "Move to other side", Icons.fileMove, () => copyToOther(true), { shortcut: "Shift+F6" })
+                }
+                add("trash", "Move to Trash", Icons.trash, trashSelection, { shortcut: "Delete", keywords: "remove delete" })
+            } else {
+                add("restore", "Restore from Trash", Icons.undo, restoreSelection)
+            }
+            add("deleteForever", "Delete permanently", Icons.deleteForever, deleteSelection, { shortcut: "Shift+Del", keywords: "remove" })
+            add("clearSelection", "Clear selection", Icons.close, () => fileModel.clearSelection(), { shortcut: "Esc" })
+        }
+
+        // This folder
+        if (!trash && !fileModel.isSearch) {
+            add("newFolder", "New folder", Icons.newFolder, newFolder, { shortcut: "Ctrl+Shift+N", keywords: "create directory mkdir" })
+            add("newFile", "New file", Icons.newFile, () => newFile(""), { shortcut: "Ctrl+Alt+N", keywords: "create touch" })
+            for (const t of FileOps.templates())
+                add("newTemplate:" + t.name, "New " + t.name, Icons.newFile, () => newFile(t.path), { keywords: "create template" })
+            if (FileOps.canPaste) add("paste", "Paste", Icons.paste, () => pasteInto(fileModel.path), { shortcut: "Ctrl+V" })
+            add("terminal", "Open in terminal", Icons.terminal, () => FileOps.openTerminal(fileModel.path), { keywords: "shell console" })
+            add("bookmark", Fs.isBookmarked(fileModel.path) ? "Remove bookmark" : "Bookmark this folder", Icons.bookmark,
+                () => toggleBookmark(fileModel.path), { shortcut: "Ctrl+D", keywords: "favourite favorite" })
+            add("copyFolderPath", "Copy folder path", Icons.link, () => Fs.copyText(fileModel.path))
+        }
+        if (fileModel.count) add("selectAll", "Select all", Icons.selectAll, () => fileModel.selectAll(), { shortcut: "Ctrl+A" })
+        if (FileOps.canUndo) add("undo", FileOps.undoLabel, Icons.undo, () => FileOps.undo(), { shortcut: "Ctrl+Z" })
+        if (trash) add("emptyTrash", "Empty Trash", Icons.deleteForever, emptyTrash)
+        add("search", "Search", Icons.search, () => search.activate(), { shortcut: "Ctrl+F", keywords: "find" })
+        add("refresh", "Reload", Icons.refresh, () => fileModel.refresh(), { shortcut: "F5", keywords: "refresh" })
+
+        // Going places
+        add("back", "Back", Icons.back, () => fileModel.back(), { shortcut: "Alt+Left" })
+        add("forward", "Forward", Icons.forward, () => fileModel.forward(), { shortcut: "Alt+Right" })
+        add("up", "Up to the parent folder", Icons.up, () => fileModel.up(), { shortcut: "Alt+Up" })
+        add("home", "Go home", Icons.home, () => fileModel.navigate(Fs.homePath), { shortcut: "Alt+Home" })
+        add("location", "Type a location", Icons.pencil, () => pathBar.edit(), { shortcut: "Ctrl+L", keywords: "path address go to" })
+        if (Drives.canConnect) add("connect", "Connect to server…", Icons.lanConnect, () => connectDialog.show(),
+                                   { keywords: "network smb sftp ssh ftp webdav nfs share samba nas" })
+
+        // Tabs
+        add("newTab", "New tab", Icons.newTab, () => openTab(fileModel.path, true), { shortcut: "Ctrl+T" })
+        if (tabsModel.count > 1) {
+            add("closeTab", "Close tab", Icons.close, () => closeTab(currentIndex), { shortcut: "Ctrl+W" })
+            add("nextTab", "Next tab", Icons.forward, () => cycleTab(1), { shortcut: "Ctrl+Tab" })
+            add("prevTab", "Previous tab", Icons.back, () => cycleTab(-1), { shortcut: "Ctrl+Shift+Tab" })
+        }
+        add("reopenTab", "Reopen closed tab", Icons.undo, reopenTab, { shortcut: "Ctrl+Shift+T" })
+
+        // View
+        add("grid", "Grid view", Icons.grid, () => win.viewMode = "grid", { shortcut: "Ctrl+1", keywords: "icons" })
+        add("listView", "List view", Icons.list, () => win.viewMode = "list", { shortcut: "Ctrl+2", keywords: "details" })
+        add("zoomIn", "Zoom in", Icons.zoomIn, () => zoom(1), { shortcut: "Ctrl++", keywords: "bigger larger" })
+        add("zoomOut", "Zoom out", Icons.minus, () => zoom(-1), { shortcut: "Ctrl+-", keywords: "smaller" })
+        add("zoomReset", "Reset zoom", Icons.zoomIn, () => zoom(0), { shortcut: "Ctrl+0" })
+        add("hidden", win.showHidden ? "Hide hidden files" : "Show hidden files", win.showHidden ? Icons.eyeOff : Icons.eye,
+            () => win.showHidden = !win.showHidden, { shortcut: "Ctrl+H", keywords: "dotfiles" })
+        add("thumbs", win.thumbnails ? "Hide thumbnails" : "Show thumbnails", Icons.fileImage,
+            () => win.thumbnails = !win.thumbnails, { keywords: "previews pictures" })
+        add("details", win.previewOpen ? "Hide details pane" : "Show details pane", Icons.sidePanel,
+            () => win.previewOpen = !win.previewOpen, { shortcut: "Ctrl+I", keywords: "info preview panel" })
+        add("sidebar", win.sidebarOpen ? "Hide sidebar" : "Show sidebar", Icons.sidebarLeft,
+            () => win.sidebarOpen = !win.sidebarOpen, { shortcut: "F9", keywords: "places panel" })
+        add("split", win.split ? "Close split view" : "Split view", Icons.splitView, toggleSplit, { shortcut: "F3", keywords: "dual pane two" })
+        if (win.split) {
+            add("switchSide", "Switch to the other side", Icons.swapSides, () => currentTab.switchSide(), { shortcut: "F6" })
+            add("swapSides", "Swap sides", Icons.swapSides, () => currentTab.swapSides())
+        }
+        const sortNames = ["name", "size", "modified date", "type"]
+        for (let k = 0; k < 4; ++k)
+            if (fileModel.sortKey !== k)
+                add("sort" + k, "Sort by " + sortNames[k], Icons.sort, () => win.sortKey = k, { keywords: "order" })
+        add("sortDir", fileModel.sortAscending ? "Sort descending" : "Sort ascending",
+            fileModel.sortAscending ? Icons.sortDesc : Icons.sortAsc,
+            () => win.sortAscending = !fileModel.sortAscending, { keywords: "order reverse" })
+
+        // Kansio
+        add("settings", "Settings", Icons.settings, () => settingsDialog.show(), { shortcut: "Ctrl+,", keywords: "preferences options theme" })
+        if (!pickerMode) add("quit", "Quit Kansio", Icons.close, () => win.close(), { shortcut: "Ctrl+Q", keywords: "exit close" })
+        return c
+    }
+
+    // Places, bookmarks, drives and recent servers, to jump to by name.
+    function palettePlaces() {
+        const out = []
+        for (const p of Fs.places())
+            out.push({ kind: "place", label: p.name, detail: p.path, icon: Icons.folder, path: p.path })
+        for (const b of Fs.bookmarks())
+            out.push({ kind: "bookmark", label: b.name, detail: b.path, icon: Icons.bookmark, path: b.path })
+        for (const d of Fs.drives())
+            out.push({ kind: "drive", label: d.name, detail: d.path, icon: Icons.harddisk, path: d.path })
+        for (const r of Drives.recentServers())
+            out.push({ kind: "server", label: r.label, detail: r.uri, icon: Icons.serverNet, uri: r.uri })
+        return out
+    }
+
+    CommandPalette {
+        id: palette
+        commandSource: win.paletteCommands
+        placeSource: win.palettePlaces
+        fileSource: () => win.fileModel.names()
+        fileInfo: (i) => win.fileModel.get(i)
+        onRunCommand: (cmd) => cmd.run()
+        onGoTo: (p) => fileModel.navigate(p)
+        onConnectTo: (uri) => Drives.connectToServer(uri)
+        onRevealIndex: (i, open) => {
+            const v = win.currentView
+            fileModel.select(i, FileModel.Replace)
+            if (v) v.moveTo(i, null)
+            if (open) fileModel.activateSelection()
+        }
+        onClosed: if (!connectDialog.opened && !settingsDialog.opened) win.focusView()
+    }
+    Shortcut { sequences: ["Ctrl+Shift+P", "Ctrl+K"]; onActivated: palette.opened ? palette.close() : palette.show() }
+
     Shortcut { sequence: "Ctrl+L"; onActivated: pathBar.edit() }
     Shortcut { sequence: "Ctrl+F"; onActivated: search.activate() }
     Shortcut { sequence: "Ctrl+H"; onActivated: win.showHidden = !win.showHidden }

@@ -68,6 +68,13 @@ shapes and motion. Written in C++ with Qt 6 and QML.
   can also type an address such as `sftp://me@host/` or `smb://nas/files` into the path bar
 - Lighter behaviour on phones and network shares, so they stay responsive
 
+### Command palette
+- Ctrl+Shift+P (or Ctrl+K) finds any action, place, bookmark, drive, recent server or file in the
+  current folder by typing a few letters of it (`nwtb` finds "New tab"), with its shortcut shown
+- Type a path (`/etc`, `~/Mus`) to jump there, with Tab to complete folder names, or a server
+  address to connect
+- The commands you used last come first
+
 ### Desktop integration
 - Default apps from `mimeapps.list`, "Open with" chooser with search and "always use"
 - System file picker for other apps through xdg-desktop-portal (open, save, choose folder,
@@ -184,6 +191,7 @@ Try it without the portal: `kansio --pick open|save|folder [--multiple] [--filen
 | Backspace, Alt+↑ | Parent folder |
 | Alt+← / Alt+→ | Back / forward |
 | Alt+Home | Home |
+| Ctrl+Shift+P or Ctrl+K | Command palette: every action, place and file here, by name |
 | Ctrl+L | Edit path |
 | Ctrl+F | Search |
 | Ctrl+H | Show hidden files |

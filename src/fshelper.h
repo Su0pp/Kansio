@@ -23,6 +23,9 @@ public:
     // Sidebar sections. Each entry: { name, path, kind }
     Q_INVOKABLE QVariantList places() const;
     Q_INVOKABLE QString urlHost(const QString &url) const;
+    // Folders that a partly typed path could mean: "/usr/sh" -> "/usr/share", …
+    // (hidden ones only when the name typed starts with a dot).
+    Q_INVOKABLE QStringList completeDir(const QString &partial, int max = 8) const;
     // Markdown as HTML for a read-only preview: roomier spacing, the given colours, images
     // next to the file shown, and nothing fetched from the network.
     Q_INVOKABLE QString markdownHtml(const QString &markdown, const QString &filePath, const QString &textColor,

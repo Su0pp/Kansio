@@ -989,3 +989,27 @@ QString FsHelper::urlHost(const QString &url) const
 {
     return QUrl(url).host();
 }
+
+QStringList FsHelper::completeDir(const QString &partial, int max) const
+{
+    const int slash = partial.lastIndexOf(QLatin1Char('/'));
+    if (slash < 0)
+        return {};
+    const QString dir = slash == 0 ? QStringLiteral("/") : partial.left(slash);
+    const QString prefix = partial.mid(slash + 1);
+    QDir::Filters f = QDir::Dirs | QDir::NoDotAndDotDot;
+    if (prefix.startsWith(QLatin1Char('.')))
+        f |= QDir::Hidden;
+    QStringList names = QDir(dir).entryList(f);
+    names.erase(std::remove_if(names.begin(), names.end(), [&](const QString &n) {
+        return !n.startsWith(prefix, Qt::CaseInsensitive) || n == prefix;
+    }), names.end());
+    std::sort(names.begin(), names.end(), [](const QString &a, const QString &b) { return naturalCompare(a, b) < 0; });
+    QStringList out;
+    for (const QString &n : std::as_const(names)) {
+        if (out.size() >= max)
+            break;
+        out << (dir == QLatin1String("/") ? QLatin1Char('/') + n : dir + QLatin1Char('/') + n);
+    }
+    return out;
+}

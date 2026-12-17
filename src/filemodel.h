@@ -171,6 +171,8 @@ public:
     // Type-ahead: first entry (after `from`, wrapping) whose name starts with `prefix`.
     Q_INVOKABLE int indexOfPrefix(const QString &prefix, int from) const;
     Q_INVOKABLE int indexOfPath(const QString &path) const;
+    // Every name shown, in order (the command palette searches these).
+    Q_INVOKABLE QStringList names() const;
 
     // Paths currently cut to the clipboard (drawn dimmed).
     Q_INVOKABLE void setCutPaths(const QStringList &paths);

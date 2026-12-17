@@ -70,6 +70,7 @@ set(KANSIO_QML
     ServerLoginDialog.qml
     ServerQuestionDialog.qml
     BusyDots.qml
+    CommandPalette.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)
