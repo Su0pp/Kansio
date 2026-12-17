@@ -10,6 +10,8 @@ Item {
     signal navigateTo(string path)
     signal dropOn(var urls, string path)
     signal editFinished
+    // A server address typed in (smb://, sftp://, …)
+    signal connectTo(string uri)
 
     implicitHeight: 44
 
@@ -169,7 +171,11 @@ Item {
 
         Keys.onEscapePressed: root.stopEditing()
         onAccepted: {
-            if (Fs.isDir(text)) {
+            const t = text.trim()
+            if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t) && !/^file:/i.test(t)) {
+                root.connectTo(t)
+                root.stopEditing()
+            } else if (Fs.isDir(text)) {
                 root.navigateTo(Fs.normalize(text))
                 root.stopEditing()
             } else {

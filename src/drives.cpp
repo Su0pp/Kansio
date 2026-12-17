@@ -1,4 +1,7 @@
 #include "drives.h"
+
+#include <QSettings>
+#include <QUrl>
 #include "fshelper.h"
 
 #include <QDBusArgument>
@@ -587,4 +590,60 @@ void Drives::powerOff(const QString &driveId, const QString &name)
             // Unmounted fine but the drive refused to power off: still safe to unplug.
             emit message(QStringLiteral("“%1” is unmounted and safe to remove (%2)").arg(name, friendlyError(n, m)), false);
         });
+}
+
+// ---------------------------------------------------------------- recent servers
+
+namespace {
+const char *recentKey = "network/recentServers";
+
+// "sftp://me:secret@host/" -> "sftp://me@host/": a password never goes to disk here.
+QString withoutPassword(const QString &uri)
+{
+    QUrl u(uri);
+    if (!u.isValid())
+        return uri;
+    u.setPassword(QString());
+    return u.toString();
+}
+}
+
+QVariantList Drives::recentServers() const
+{
+    QVariantList out;
+    for (const QString &uri : QSettings().value(QLatin1String(recentKey)).toStringList()) {
+        const QUrl u(uri);
+        QString label = u.host();
+        if (u.port() > 0)
+            label += QLatin1Char(':') + QString::number(u.port());
+        if (!u.userName().isEmpty())
+            label = u.userName() + QLatin1Char('@') + label;
+        const QString path = u.path();
+        if (path.size() > 1)
+            label += path.endsWith(QLatin1Char('/')) ? path.chopped(1) : path;
+        out << QVariantMap{ {"uri", uri}, {"label", label}, {"scheme", u.scheme()} };
+    }
+    return out;
+}
+
+void Drives::rememberServer(const QString &uri)
+{
+    const QString clean = withoutPassword(uri);
+    QSettings st;
+    QStringList list = st.value(QLatin1String(recentKey)).toStringList();
+    list.removeAll(clean);
+    list.prepend(clean);
+    while (list.size() > 10)
+        list.removeLast();
+    st.setValue(QLatin1String(recentKey), list);
+    emit recentServersChanged();
+}
+
+void Drives::forgetServer(const QString &uri)
+{
+    QSettings st;
+    QStringList list = st.value(QLatin1String(recentKey)).toStringList();
+    list.removeAll(uri);
+    st.setValue(QLatin1String(recentKey), list);
+    emit recentServersChanged();
 }

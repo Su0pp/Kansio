@@ -22,6 +22,9 @@ class Drives : public QAbstractListModel
 
     Q_PROPERTY(bool available READ available NOTIFY availableChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    // Built with GIO, so servers can be connected to (through GVfs).
+    Q_PROPERTY(bool canConnect READ canConnect CONSTANT)
+    Q_PROPERTY(bool connecting READ connecting NOTIFY connectingChanged)
 
 public:
     enum Roles {
@@ -48,6 +51,22 @@ public:
     // Mount point of the drive that contains `path`, or "".
     Q_INVOKABLE QString mountPointFor(const QString &path) const;
 
+    // ---- Network servers (GVfs: smb, sftp, ftp, ftps, dav, davs, nfs, afp)
+    bool canConnect() const;
+    bool connecting() const { return !m_connectUri.isEmpty(); }
+    // Connects (asking for a login through loginNeeded() when the server wants one), then
+    // serverConnected() with the folder to open. Already connected: straight to it.
+    Q_INVOKABLE void connectToServer(const QString &uri);
+    Q_INVOKABLE void cancelConnect();
+    // remember: 0 never, 1 until logout, 2 in the keyring
+    Q_INVOKABLE void answerLogin(int request, const QString &user, const QString &domain,
+                                 const QString &password, bool anonymous, int remember);
+    // choice: index into the choices, or -1 to give up
+    Q_INVOKABLE void answerQuestion(int request, int choice);
+    // [{uri, label}] most recent first; passwords are never stored here.
+    Q_INVOKABLE QVariantList recentServers() const;
+    Q_INVOKABLE void forgetServer(const QString &uri);
+
 signals:
     void availableChanged();
     void countChanged();
@@ -56,6 +75,16 @@ signals:
     void ejected(const QString &id, const QString &name);
     void passwordNeeded(const QString &id, const QString &name, bool retry);
     void message(const QString &text, bool isError);
+    void connectingChanged();
+    void loginNeeded(int request, const QString &uri, const QString &message, const QString &user,
+                     const QString &domain, bool needUser, bool needDomain, bool needPassword,
+                     bool anonymousOk, bool canSave, bool retry);
+    void questionAsked(int request, const QString &message, const QStringList &choices);
+    // The server took back its question (timed out, or the connection dropped).
+    void promptsClosed();
+    void serverConnected(const QString &uri, const QString &path);
+    void serverFailed(const QString &uri, const QString &message);
+    void recentServersChanged();
 
 private slots:
     void scheduleRefresh();
@@ -98,4 +127,19 @@ private:
     QSet<QString> m_busy;
     QTimer m_debounce;
     QHash<QString, QString> m_pendingNavigate; // cleartext / block id -> original row id
+
+    // Connecting to a server (drives_gio.cpp)
+    void rememberServer(const QString &uri);
+public:
+    // Used by the GIO callbacks in drives_gio.cpp.
+    void serverAsk(void *op, const QString &message, const QString &user, const QString &domain, int flags);
+    void serverQuestion(void *op, const QString &message, const QStringList &choices);
+    void serverAborted(void *op);
+    void serverFinished(bool ok, bool cancelled, const QString &error, const QString &path);
+private:
+    QString m_connectUri;
+    void *m_connectOp = nullptr;      // GMountOperation
+    void *m_connectCancel = nullptr;  // GCancellable
+    int m_request = 0;
+    int m_asks = 0;
 };

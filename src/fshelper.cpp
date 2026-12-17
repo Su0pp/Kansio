@@ -984,3 +984,8 @@ QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath,
     }
     return doc.toHtml();
 }
+
+QString FsHelper::urlHost(const QString &url) const
+{
+    return QUrl(url).host();
+}

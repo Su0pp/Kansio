@@ -75,6 +75,7 @@ Item {
             : root.kind === "iphone" ? Icons.appleIos
             : root.kind === "camera" ? Icons.camera
             : root.kind === "network" ? Icons.folderNetwork
+            : root.kind === "connect" ? Icons.lanConnect
             : Icons.glyph(root.kind)
         font.family: Theme.iconFont
         font.pixelSize: 19
@@ -83,7 +84,7 @@ Item {
              : root.kind === "bookmark" ? Theme.magenta
              : ["drive", "system", "usb", "optical", "encrypted"].indexOf(root.kind) >= 0 ? Theme.cyan
              : ["phone", "iphone", "camera"].indexOf(root.kind) >= 0 ? Theme.green
-             : root.kind === "network" ? Theme.cyan
+             : root.kind === "network" || root.kind === "connect" ? Theme.cyan
              : Theme.blue
         Behavior on color { ColorAnimation { duration: Theme.durEffects } }
     }

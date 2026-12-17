@@ -14,6 +14,7 @@ Item {
     signal driveMenu(string id, real x, real y)
     signal bookmarkMenu(string path, string name, real x, real y)
     signal placeMenu(string path, real x, real y)
+    signal connectRequested
     // True while a drag that started in Kansio is in progress (shows the bookmark drop zone).
     property bool dragActive: false
 
@@ -307,6 +308,15 @@ Item {
                     onMenuRequested: (x, y) => root.driveMenu(driveId, x, y)
                     onFilesDropped: (urls) => root.dropOn(urls, mountPoint)
                 }
+            }
+            // Network shares appear above once connected.
+            SidebarItem {
+                visible: Drives.canConnect
+                width: col.width
+                name: "Connect to server…"
+                kind: "connect"
+                dimmed: true
+                onClicked: root.connectRequested()
             }
         }
     }

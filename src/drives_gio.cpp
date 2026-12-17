@@ -9,6 +9,8 @@
 
 #include "drives.h"
 
+#include <QUrl>
+
 #ifdef KANSIO_HAVE_GIO
 
 // GIO's headers use `signals` as a struct member name; Qt defines it as a keyword.
@@ -368,7 +370,264 @@ void Drives::gioUnmount(const QString &id, bool eject)
     g_object_unref(op);
 }
 
+// ---------------------------------------------------------------- connect to server
+
+namespace {
+
+// Signal handlers on the GMountOperation: GVfs asks through these while mounting.
+// Each stops the signal there: GIO's own handler runs after it otherwise, and answers
+// "not handled" at once, which ends the connection before the login is typed.
+void onAskPassword(GMountOperation *op, gchar *message, gchar *user, gchar *domain, GAskPasswordFlags flags, gpointer self)
+{
+    g_signal_stop_emission_by_name(op, "ask-password");
+    static_cast<Drives *>(self)->serverAsk(op, QString::fromUtf8(message ? message : ""),
+                                           QString::fromUtf8(user ? user : ""), QString::fromUtf8(domain ? domain : ""),
+                                           int(flags));
+}
+
+void onAskQuestion(GMountOperation *op, gchar *message, GStrv choices, gpointer self)
+{
+    g_signal_stop_emission_by_name(op, "ask-question");
+    QStringList list;
+    for (GStrv c = choices; c && *c; ++c)
+        list << QString::fromUtf8(*c);
+    static_cast<Drives *>(self)->serverQuestion(op, QString::fromUtf8(message ? message : ""), list);
+}
+
+void onAborted(GMountOperation *op, gpointer self)
+{
+    static_cast<Drives *>(self)->serverAborted(op);
+}
+
+// What to install when GVfs (or its backend for this kind of server) is missing.
+QString missingBackend(const QString &scheme)
+{
+    if (scheme == QLatin1String("smb"))
+        return QStringLiteral("Windows shares need GVfs's SMB support (the gvfs-smb package)");
+    if (scheme == QLatin1String("nfs"))
+        return QStringLiteral("NFS shares need GVfs's NFS support (the gvfs-nfs package)");
+    if (scheme == QLatin1String("afp"))
+        return QStringLiteral("Apple shares need GVfs's AFP support (the gvfs-afp package)");
+    return QStringLiteral("Connecting to servers needs GVfs (the gvfs package)");
+}
+
+QString friendlyServerError(const QString &scheme, GError *err)
+{
+    if (!err)
+        return QStringLiteral("Couldn't connect");
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED))
+        return missingBackend(scheme);
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_HOST_NOT_FOUND))
+        return QStringLiteral("No server by that name was found");
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CONNECTION_REFUSED))
+        return QStringLiteral("The server refused the connection (is it running, and is the port right?)");
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_TIMED_OUT))
+        return QStringLiteral("The server didn't answer in time");
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED))
+        return QStringLiteral("The server didn't accept that login");
+    if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+        return QStringLiteral("That share or folder isn't on the server");
+    QString msg = QString::fromUtf8(err->message);
+    if (msg.startsWith(QLatin1String("Error mounting location: ")))
+        msg = msg.mid(25);
+    return msg;
+}
+
+struct ConnectCall {
+    QPointer<Drives> self;
+    QString uri;
+    GFile *file = nullptr;
+    void *op = nullptr;
+};
+
+} // namespace
+
+bool Drives::canConnect() const
+{
+    return true;
+}
+
+void Drives::connectToServer(const QString &rawUri)
+{
+    QString uri = rawUri.trimmed();
+    if (uri.isEmpty())
+        return;
+    if (!m_connectUri.isEmpty())
+        cancelConnect();
+    GFile *file = g_file_new_for_uri(uri.toUtf8().constData());
+    const QString scheme = uri.section(QLatin1Char(':'), 0, 0).toLower();
+
+    // Already connected: open it.
+    if (GMount *m = g_file_find_enclosing_mount(file, nullptr, nullptr)) {
+        g_object_unref(m);
+        const QString path = str(g_file_get_path(file));
+        g_object_unref(file);
+        if (path.isEmpty()) {
+            emit serverFailed(uri, QStringLiteral("Connected, but GVfs's folder view (gvfsd-fuse) isn't running, so it can't be browsed here"));
+        } else {
+            rememberServer(uri);
+            emit serverConnected(uri, path);
+        }
+        return;
+    }
+
+    GMountOperation *op = g_mount_operation_new();
+    g_signal_connect(op, "ask-password", G_CALLBACK(onAskPassword), this);
+    g_signal_connect(op, "ask-question", G_CALLBACK(onAskQuestion), this);
+    g_signal_connect(op, "aborted", G_CALLBACK(onAborted), this);
+    GCancellable *cancel = g_cancellable_new();
+    m_connectUri = uri;
+    m_connectOp = op;
+    m_connectCancel = cancel;
+    m_asks = 0;
+    emit connectingChanged();
+
+    auto *call = new ConnectCall{ this, uri, file, op };
+    g_file_mount_enclosing_volume(file, G_MOUNT_MOUNT_NONE, op, cancel,
+        [](GObject *src, GAsyncResult *res, gpointer data) {
+            auto *call = static_cast<ConnectCall *>(data);
+            GError *err = nullptr;
+            bool ok = g_file_mount_enclosing_volume_finish(G_FILE(src), res, &err);
+            const bool already = err && g_error_matches(err, G_IO_ERROR, G_IO_ERROR_ALREADY_MOUNTED);
+            const bool cancelled = err && (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_FAILED_HANDLED)
+                                           || g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED));
+            ok = ok || already;
+            QString path, error;
+            if (ok) {
+                path = str(g_file_get_path(call->file));
+                // No folder asked for: the server's own starting point (your home folder
+                // over SSH) rather than its root.
+                const QString asked = QUrl(call->uri).path();
+                if (asked.isEmpty() || asked == QLatin1String("/")) {
+                    if (GMount *m = g_file_find_enclosing_mount(call->file, nullptr, nullptr)) {
+                        GFile *def = g_mount_get_default_location(m);
+                        const QString home = def ? str(g_file_get_path(def)) : QString();
+                        if (!home.isEmpty())
+                            path = home;
+                        if (def)
+                            g_object_unref(def);
+                        g_object_unref(m);
+                    }
+                }
+            }
+            else if (!cancelled)
+                error = friendlyServerError(call->uri.section(QLatin1Char(':'), 0, 0).toLower(), err);
+            if (call->self && call->self->m_connectOp == call->op)
+                call->self->serverFinished(ok, cancelled, error, path);
+            if (err)
+                g_error_free(err);
+            g_signal_handlers_disconnect_by_data(call->op, call->self.data());
+            g_object_unref(call->file);
+            g_object_unref(call->op);
+            delete call;
+        }, call);
+}
+
+void Drives::serverFinished(bool ok, bool cancelled, const QString &error, const QString &path)
+{
+    const QString uri = m_connectUri;
+    if (m_connectCancel)
+        g_object_unref(static_cast<GCancellable *>(m_connectCancel));
+    m_connectCancel = nullptr;
+    m_connectOp = nullptr;
+    m_connectUri.clear();
+    emit connectingChanged();
+    emit promptsClosed();
+    if (cancelled)
+        return;
+    if (!ok) {
+        emit serverFailed(uri, error);
+        return;
+    }
+    gioCollect();
+    if (path.isEmpty()) {
+        emit serverFailed(uri, QStringLiteral("Connected, but GVfs's folder view (gvfsd-fuse) isn't running, so it can't be browsed here"));
+        return;
+    }
+    rememberServer(uri);
+    emit serverConnected(uri, path);
+}
+
+void Drives::cancelConnect()
+{
+    if (m_connectOp)
+        g_mount_operation_reply(static_cast<GMountOperation *>(m_connectOp), G_MOUNT_OPERATION_ABORTED);
+    if (m_connectCancel)
+        g_cancellable_cancel(static_cast<GCancellable *>(m_connectCancel));
+}
+
+void Drives::serverAsk(void *op, const QString &message, const QString &user, const QString &domain, int flags)
+{
+    if (op != m_connectOp)
+        return;
+    const int request = ++m_request;
+    const auto f = GAskPasswordFlags(flags);
+    emit loginNeeded(request, m_connectUri, message, user, domain,
+                     f & G_ASK_PASSWORD_NEED_USERNAME, f & G_ASK_PASSWORD_NEED_DOMAIN,
+                     f & G_ASK_PASSWORD_NEED_PASSWORD, f & G_ASK_PASSWORD_ANONYMOUS_SUPPORTED,
+                     f & G_ASK_PASSWORD_SAVING_SUPPORTED, m_asks++ > 0);
+}
+
+void Drives::answerLogin(int request, const QString &user, const QString &domain, const QString &password,
+                         bool anonymous, int remember)
+{
+    auto *op = static_cast<GMountOperation *>(m_connectOp);
+    if (!op || request != m_request)
+        return;
+    if (anonymous) {
+        g_mount_operation_set_anonymous(op, TRUE);
+    } else {
+        g_mount_operation_set_anonymous(op, FALSE);
+        g_mount_operation_set_username(op, user.toUtf8().constData());
+        g_mount_operation_set_domain(op, domain.toUtf8().constData());
+        g_mount_operation_set_password(op, password.toUtf8().constData());
+    }
+    g_mount_operation_set_password_save(op, remember == 2 ? G_PASSWORD_SAVE_PERMANENTLY
+                                          : remember == 1 ? G_PASSWORD_SAVE_FOR_SESSION
+                                                          : G_PASSWORD_SAVE_NEVER);
+    g_mount_operation_reply(op, G_MOUNT_OPERATION_HANDLED);
+}
+
+void Drives::serverQuestion(void *op, const QString &message, const QStringList &choices)
+{
+    if (op != m_connectOp)
+        return;
+    emit questionAsked(++m_request, message, choices);
+}
+
+void Drives::answerQuestion(int request, int choice)
+{
+    auto *op = static_cast<GMountOperation *>(m_connectOp);
+    if (!op || request != m_request)
+        return;
+    if (choice < 0) {
+        g_mount_operation_reply(op, G_MOUNT_OPERATION_ABORTED);
+        return;
+    }
+    g_mount_operation_set_choice(op, choice);
+    g_mount_operation_reply(op, G_MOUNT_OPERATION_HANDLED);
+}
+
+void Drives::serverAborted(void *op)
+{
+    if (op == m_connectOp)
+        emit promptsClosed();
+}
+
 #else // no GIO: only UDisks2 drives
+
+bool Drives::canConnect() const { return false; }
+void Drives::connectToServer(const QString &uri)
+{
+    emit serverFailed(uri, QStringLiteral("This build of Kansio has no GIO support, so it can't connect to servers"));
+}
+void Drives::cancelConnect() {}
+void Drives::answerLogin(int, const QString &, const QString &, const QString &, bool, int) {}
+void Drives::answerQuestion(int, int) {}
+void Drives::serverAsk(void *, const QString &, const QString &, const QString &, int) {}
+void Drives::serverQuestion(void *, const QString &, const QStringList &) {}
+void Drives::serverAborted(void *) {}
+void Drives::serverFinished(bool, bool, const QString &, const QString &) {}
 
 void Drives::gioInit() {}
 void Drives::gioCollect() {}

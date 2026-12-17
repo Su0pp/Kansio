@@ -454,6 +454,19 @@ ApplicationWindow {
             }
         }
         function onPasswordNeeded(id, name, retry) { passwordDialog.ask(id, name, retry) }
+        // Servers
+        function onLoginNeeded(req, uri, msg, user, domain, nUser, nDomain, nPass, anon, save, retry) {
+            serverLogin.ask(req, uri, msg, user, domain, nUser, nDomain, nPass, anon, save, retry)
+        }
+        function onQuestionAsked(req, msg, choices) { serverQuestion.ask(req, msg, choices) }
+        function onPromptsClosed() {
+            serverLogin.answered = true; serverLogin.close()
+            serverQuestion.answered = true; serverQuestion.close()
+        }
+        function onServerConnected(uri, path) { fileModel.navigate(path) }
+        function onServerFailed(uri, message) {
+            if (!connectDialog.opened) snackbar.show("Couldn't connect to " + (Fs.urlHost(uri) || uri) + ": " + message, false, true)
+        }
         function onMessage(text, isError) { snackbar.show(text, false, isError) }
     }
 
@@ -876,6 +889,7 @@ ApplicationWindow {
         onOpenInNewTab: (p) => win.openTab(p, false)
         onDropOn: (urls, p) => win.handleDrop(urls, p)
         onDriveClicked: (id) => win.openDrive(id)
+        onConnectRequested: connectDialog.show()
         onDriveEject: (id) => {
             const d = Drives.get(id)
             if (d.canEject) win.ejectDrive(id); else win.unmountDrive(id)
@@ -957,6 +971,7 @@ ApplicationWindow {
                 onNavigateTo: (p) => fileModel.navigate(p)
                 onDropOn: (urls, p) => win.handleDrop(urls, p)
                 onEditFinished: if (win.currentView) win.currentView.forceActiveFocus()
+                onConnectTo: (uri) => Drives.connectToServer(uri)
             }
 
             SearchPill {
@@ -1295,6 +1310,12 @@ ApplicationWindow {
         }
         onClosed: win.focusView()
     }
+    ConnectDialog {
+        id: connectDialog
+        onClosed: win.focusView()
+    }
+    ServerLoginDialog { id: serverLogin }
+    ServerQuestionDialog { id: serverQuestion }
     PasswordDialog {
         id: passwordDialog
         onAccepted: (id, pass) => { win.pendingDriveOpen = id; Drives.unlock(id, pass) }

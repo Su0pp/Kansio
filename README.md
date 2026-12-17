@@ -63,6 +63,9 @@ shapes and motion. Written in C++ with Qt 6 and QML.
   unlock, safely remove
 - Android phones (MTP), iPhones and iPads, cameras, and network shares (SMB, SFTP, FTP, WebDAV)
   through GVfs
+- Connect to server: Windows shares, SSH, FTP/FTPS, WebDAV (Nextcloud and the like) and NFS, with
+  logins (guest access too), saved passwords in your keyring, and a list of recent servers. You
+  can also type an address such as `sftp://me@host/` or `smb://nas/files` into the path bar
 - Lighter behaviour on phones and network shares, so they stay responsive
 
 ### Desktop integration
@@ -107,6 +110,7 @@ Both are set in `qml/Theme.qml`.
 |---|---|
 | `udisks2` and a polkit agent (e.g. `hyprpolkitagent`) | Mounting, unlocking and ejecting drives; changing permissions of files that aren't yours |
 | `gvfs`, `gvfs-mtp`, `gvfs-afc`, `gvfs-gphoto2`, `gvfs-smb` | Android phones, iPhones, cameras, Windows shares |
+| `gvfs-nfs`, `gvfs-afp` | NFS and Apple shares |
 | `ffmpeg` | Audio and video details, video thumbnails |
 | `ffmpegthumbnailer`, `poppler` | Faster video thumbnails, PDF thumbnails |
 | `qt6-imageformats`, `kimageformats` | WebP, AVIF, HEIC, JXL and more |

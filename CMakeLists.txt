@@ -66,6 +66,10 @@ set(KANSIO_QML
     ChecksumCard.qml
     ArchiveCard.qml
     ArchiveRow.qml
+    ConnectDialog.qml
+    ServerLoginDialog.qml
+    ServerQuestionDialog.qml
+    BusyDots.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)

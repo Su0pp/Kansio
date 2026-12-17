@@ -22,6 +22,7 @@ public:
 
     // Sidebar sections. Each entry: { name, path, kind }
     Q_INVOKABLE QVariantList places() const;
+    Q_INVOKABLE QString urlHost(const QString &url) const;
     // Markdown as HTML for a read-only preview: roomier spacing, the given colours, images
     // next to the file shown, and nothing fetched from the network.
     Q_INVOKABLE QString markdownHtml(const QString &markdown, const QString &filePath, const QString &textColor,
