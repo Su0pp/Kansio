@@ -12,6 +12,8 @@ Item {
     signal driveClicked(string id)
     signal driveEject(string id)
     signal driveMenu(string id, real x, real y)
+    // The system drive: always mounted, not one of UDisks2's here
+    signal systemMenu(string path, real x, real y)
     signal bookmarkMenu(string path, string name, real x, real y)
     signal placeMenu(string path, real x, real y)
     signal connectRequested
@@ -276,6 +278,7 @@ Item {
                     usage: modelData.total > 0 ? 1 - modelData.free / modelData.total : -1
                     onClicked: root.navigateTo(modelData.path)
                     onMiddleClicked: root.openInNewTab(modelData.path)
+                    onMenuRequested: (x, y) => root.systemMenu(modelData.path, x, y)
                     onFilesDropped: (urls) => root.dropOn(urls, modelData.path)
                 }
             }

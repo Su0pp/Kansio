@@ -320,10 +320,10 @@ private:
     struct UndoEntry {
         enum Type { Rename, NewFolder, NewFile, Copy, Move, Trash, Links } type;
         QString label;          // "copy": what "Undo copy" and "Redo copy" say
-        QStringList paths;
-        QList<PathPair> pairs;  // always (old place, new place); Links: (target, link)
-        QList<TrashedItem> trashed;
-        QByteArray content;     // NewFile: for making it again
+        QStringList paths = {};
+        QList<PathPair> pairs = {};  // always (old place, new place); Links: (target, link)
+        QList<TrashedItem> trashed = {};
+        QByteArray content = {};     // NewFile: for making it again
         int mode = 0;
     };
     // An undo or redo that's running as a job.

@@ -187,7 +187,14 @@ ApplicationWindow {
         currentTab = a[Math.max(0, Math.min(currentIndex, a.length - 1))] || null
     }
     function focusView() {
-        Qt.callLater(() => { if (win.currentView && !pathBar.editing) win.currentView.forceActiveFocus() })
+        Qt.callLater(() => { if (win.currentView && !pathBar.editing && !dialogOpen()) win.currentView.forceActiveFocus() })
+    }
+    // Keys belong to a dialog for as long as it's there, also one that opened as another closed:
+    // a Delete meant for it must never reach the folder behind it.
+    function dialogOpen() {
+        return [palette, quickLook, inputDialog, archivePass, permissionsDialog, settingsDialog, actionDialog, usageDialog,
+                duplicatesDialog, compressDialog, batchRename, connectDialog, serverLogin, serverQuestion, passwordDialog,
+                openWithDialog, conflictDialog, confirmDialog].some(d => d.visible)
     }
     onCurrentIndexChanged: {
         syncTabs()
@@ -539,7 +546,9 @@ ApplicationWindow {
               action: () => openDrive(id) },
         ]
         if (d.mounted) {
+            items.push({ label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", action: () => openTab(d.mountPoint, false) })
             items.push({ label: "Open in terminal", icon: Icons.terminal, action: () => FileOps.openTerminal(d.mountPoint) })
+            items.push(...toolEntries(d.mountPoint))
             items.push({ separator: true })
             items.push({ label: "Unmount", icon: Icons.eject, action: () => unmountDrive(id) })
         } else if (!d.locked) {
@@ -682,6 +691,18 @@ ApplicationWindow {
         confirmDialog.icon = Icons.history
     }
 
+    // ------------------------------------------------------------ disk usage, duplicates
+
+    function showInFolder(path) {
+        fileModel.navigate(Fs.parent(path))
+        fileModel.selectWhenReady([path], false)
+    }
+    function toolEntries(path) {
+        return pickerMode ? [] : [
+            { label: "Disk usage", icon: Icons.chart, action: () => usageDialog.show(path) },
+            { label: "Find duplicates", icon: Icons.duplicates, action: () => duplicatesDialog.show(path) }]
+    }
+
     // ------------------------------------------------------------ custom actions
 
     function runAction(a, paths, folder) {
@@ -754,6 +775,7 @@ ApplicationWindow {
                 { label: Fs.isBookmarked(fileModel.path) ? "Remove bookmark" : "Bookmark this folder",
                   icon: Icons.bookmark, shortcut: "Ctrl+D", action: () => toggleBookmark(fileModel.path) },
                 { label: "Copy folder path", icon: Icons.link, action: () => Fs.copyText(fileModel.path) },
+                ...toolEntries(fileModel.path),
                 { separator: true },
                 ...(win.split ? [
                     { label: "Show on other side", icon: Icons.swapSides, enabled: win.otherModel !== null,
@@ -830,6 +852,7 @@ ApplicationWindow {
               action: () => Fs.copyText(paths.join("\n")) },
             { label: "Permissions…", icon: Icons.locked, enabled: !fileModel.isTrash,
               action: () => permissionsDialog.show(paths) },
+            ...(singleDir ? toolEntries(it.filePath) : []),
             { separator: true },
             ...actionEntries(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path, p.x, p.y),
             ...(fileModel.isRecent ? [{ label: "Remove from Recent", icon: Icons.close,
@@ -870,6 +893,8 @@ ApplicationWindow {
         // An undo makes the snackbar's own Undo stale.
         function onUndoChanged() { if (snackbar.undoable) snackbar.hide() }
         function onJobDone(id, kind, dest, created) {
+            if (kind === "trash") { usageDialog.checkGone(); duplicatesDialog.forget() }
+            else if (kind === "restore") { usageDialog.rescan(); duplicatesDialog.rescan() }
             sidebar.refreshTrash()
             if (win.fileModel.isSearch) { win.fileModel.pruneMissing(); return }
             if (win.fileModel.isRecent) { win.fileModel.refresh(); return }
@@ -1035,6 +1060,11 @@ ApplicationWindow {
         if (!pickerMode) add("newAction", "New custom action…", Icons.flash, () => actionDialog.show(), { keywords: "command script menu" })
 
         // This folder
+        if (!pickerMode && !trash && (singleDir || !fileModel.isGathered)) {
+            const where = singleDir ? first.filePath : fileModel.path
+            add("diskUsage", "Disk usage of “" + Fs.displayName(where) + "”", Icons.chart, () => usageDialog.show(where), { keywords: "space size big large biggest treemap free" })
+            add("duplicates", "Find duplicates in “" + Fs.displayName(where) + "”", Icons.duplicates, () => duplicatesDialog.show(where), { keywords: "same copies identical space free" })
+        }
         if (!trash && !fileModel.isGathered) {
             add("newFolder", "New folder", Icons.newFolder, newFolder, { shortcut: "Ctrl+Shift+N", keywords: "create directory mkdir" })
             add("newFile", "New file", Icons.newFile, () => newFile(""), { shortcut: "Ctrl+Alt+N", keywords: "create touch" })
@@ -1146,7 +1176,7 @@ ApplicationWindow {
             if (v) v.moveTo(i, null)
             if (open) fileModel.activateSelection()
         }
-        onClosed: if (!connectDialog.opened && !settingsDialog.opened) win.focusView()
+        onClosed: win.focusView()
     }
     Shortcut { sequences: ["Ctrl+Shift+P", "Ctrl+K"]; onActivated: palette.opened ? palette.close() : palette.show() }
 
@@ -1169,7 +1199,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+T"; onActivated: win.openTab(win.fileModel.path, true) }
     Shortcut { sequence: "Ctrl+Shift+T"; onActivated: win.reopenTab() }
     Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; onActivated: win.cycleTab(1) }
-    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; onActivated: win.cycleTab(-1) }
+    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+PgUp"]; onActivated: win.cycleTab(-1) }
     Shortcut { sequence: "Alt+1"; onActivated: if (tabsModel.count > 0) win.currentIndex = 0 }
     Shortcut { sequence: "Alt+2"; onActivated: if (tabsModel.count > 1) win.currentIndex = 1 }
     Shortcut { sequence: "Alt+3"; onActivated: if (tabsModel.count > 2) win.currentIndex = 2 }
@@ -1223,6 +1253,12 @@ ApplicationWindow {
             if (d.canEject) win.ejectDrive(id); else win.unmountDrive(id)
         }
         onDriveMenu: (id, x, y) => win.openDriveMenu(id, x, y)
+        onSystemMenu: (p, x, y) => contextMenu.openAt(x, y, [
+            { label: "Open", icon: Icons.folderOpen, action: () => win.fileModel.navigate(p) },
+            { label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", action: () => win.openTab(p, false) },
+            { label: "Open in terminal", icon: Icons.terminal, action: () => FileOps.openTerminal(p) },
+            ...(win.pickerMode ? [] : [{ separator: true }, ...win.toolEntries(p)])
+        ])
         onBookmarkMenu: (p, n, x, y) => win.openBookmarkMenu(p, n, x, y)
         onPlaceMenu: (p, x, y) => contextMenu.openAt(x, y, [
             { label: "Open", icon: Icons.folderOpen, action: () => win.fileModel.navigate(p) },
@@ -1621,17 +1657,34 @@ ApplicationWindow {
     PermissionsDialog {
         id: permissionsDialog
         onPickRequested: (items, x, y) => contextMenu.openAt(x, y, items)
-        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
+        onClosed: win.focusView()
     }
     SettingsDialog {
         id: settingsDialog
         app: win
         onEditAction: (a) => actionDialog.show(a)
-        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
+        onClosed: win.focusView()
     }
     ActionDialog {
         id: actionDialog
-        onClosed: if (!settingsDialog.opened) win.focusView()
+        onClosed: win.focusView()
+    }
+    DiskUsageDialog {
+        id: usageDialog
+        onShowRequested: (p) => { close(); win.showInFolder(p) }
+        onOpenRequested: (p) => Apps.openWithDefaults([p])
+        onTrashRequested: (p) => FileOps.trash([p])
+        onClosed: win.focusView()
+    }
+    DuplicatesDialog {
+        id: duplicatesDialog
+        showHidden: win.showHidden
+        onShowRequested: (p) => { close(); win.showInFolder(p) }
+        onTrashRequested: (paths) => {
+            if (paths.length) FileOps.trash(paths)
+            else snackbar.show("Those files have changed since they were compared. Look again first", false, true)
+        }
+        onClosed: win.focusView()
     }
     CompressDialog {
         id: compressDialog
@@ -1658,18 +1711,18 @@ ApplicationWindow {
     }
     OpenWithDialog {
         id: openWithDialog
-        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
+        onClosed: win.focusView()
     }
     ContextMenu {
         id: contextMenu
-        onClosed: if (win.currentView && !win.currentView.renamingPath) win.currentView.forceActiveFocus()
+        onClosed: if (win.currentView && !win.currentView.renamingPath) win.focusView()
     }
     ConflictDialog {
         id: conflictDialog
-        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
+        onClosed: win.focusView()
     }
     ConfirmDialog {
         id: confirmDialog
-        onClosed: if (win.currentView) win.currentView.forceActiveFocus()
+        onClosed: win.focusView()
     }
 }

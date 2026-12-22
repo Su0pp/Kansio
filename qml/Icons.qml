@@ -68,6 +68,8 @@ QtObject {
     readonly property string selectAll:   g(0xF0486)
     readonly property string undo:        g(0xF054C)
     readonly property string redo:        g(0xF044E)
+    readonly property string chart:       g(0xF012B)
+    readonly property string duplicates:  g(0xF0191)
     readonly property string clock:       g(0xF0150)
     readonly property string shieldCheck: g(0xF0565)
     readonly property string openWith:    g(0xF03CC)

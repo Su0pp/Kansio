@@ -77,6 +77,9 @@ set(KANSIO_QML
     ActionDialog.qml
     TipM3.qml
     GitBadge.qml
+    BigDialog.qml
+    DiskUsageDialog.qml
+    DuplicatesDialog.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)
@@ -99,6 +102,7 @@ qt_add_qml_module(kansio
         src/apps.h src/apps.cpp
         src/actions.h src/actions.cpp
         src/git.h src/git.cpp
+        src/diskscan.h src/diskscan.cpp
         src/drives.h src/drives.cpp src/drives_gio.cpp
         src/fileinfo.h src/fileinfo.cpp
         src/checksum.h src/checksum.cpp

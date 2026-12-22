@@ -87,6 +87,14 @@
 - Full search through subfolders and inside text files, by type, size and date, with results
   streaming in
 
+### Disk usage and duplicates
+- Disk usage: what takes up space in a folder or drive, as a list and as a map where every tile is
+  as large as its share. Go into folders, open, show or trash things from there. Hard links count
+  once and other drives are left out
+- Find duplicates: files with the same contents in a folder and below, compared by a hash of
+  everything in them. Tick them yourself or all but the oldest, newest or shortest path; one copy
+  always stays, and files that changed since the comparison are left alone
+
 ### Devices and network
 - USB drives, SD cards, other partitions and LUKS-encrypted drives through UDisks2: mount,
   unlock, safely remove
@@ -337,6 +345,7 @@ The main window's class is `kansio`, file pickers are `kansio-picker`.
 | `src/apps.*` | Desktop entries, default apps, launching |
 | `src/actions.*` | Custom actions |
 | `src/git.*` | Git status |
+| `src/diskscan.*` | Disk usage and duplicate finder |
 | `src/portal.*` | xdg-desktop-portal FileChooser backend |
 | `src/colorscheme.*` | Wallpaper colours |
 | `src/fshelper.*` | Places, bookmarks, paths, settings |

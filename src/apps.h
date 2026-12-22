@@ -34,7 +34,7 @@ public:
     // Opens files with their default apps (grouped, so one app gets all its files at once),
     // the way Kansio itself resolves them, rather than through xdg-open/the portal, which can
     // ask again even when a default is set. Returns the files no app could take.
-    QStringList openWithDefaults(const QStringList &paths);
+    Q_INVOKABLE QStringList openWithDefaults(const QStringList &paths);
     static Apps *instance();
     // The terminal's command and what goes before a program to run in it; {} if none is found.
     static QStringList terminalCommand();
