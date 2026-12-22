@@ -107,7 +107,17 @@ ApplicationWindow {
     property bool thumbnails: boolSetting("view/thumbnails", true)
     onThumbnailsChanged: Fs.setSetting("view/thumbnails", thumbnails)
 
-    onClosing: {
+    property bool quitAnyway: false
+    onClosing: (close) => {
+        const n = FileOps.jobs.count
+        if (!pickerMode && n > 0 && !quitAnyway) {
+            close.accepted = false
+            confirmDialog.ask(n === 1 ? "Quit while something is still running?" : "Quit while " + n + " things are still running?",
+                              "Quitting stops it. Files that are already done stay, a half-copied one is removed.",
+                              "Quit", () => { quitAnyway = true; win.close() })
+            confirmDialog.icon = Icons.alert
+            return
+        }
         if (pickerMode) {
             // The window's X counts as Cancel.
             if (!pickerFinished) { pickerFinished = true; pickerDone(false, [], [], -1) }
@@ -140,6 +150,12 @@ ApplicationWindow {
     onSoftwareRenderingChanged: Fs.setSetting("view/softwareRendering", softwareRendering)
     property bool autoplay: boolSetting("media/autoplay", true)
     onAutoplayChanged: Fs.setSetting("media/autoplay", autoplay)
+    property bool queueJobs: boolSetting("copy/queue", true)
+    onQueueJobsChanged: Fs.setSetting("copy/queue", queueJobs)
+    Binding { target: FileOps; property: "queueJobs"; value: win.queueJobs }
+    property bool verifyCopies: boolSetting("copy/verify", false)
+    onVerifyCopiesChanged: Fs.setSetting("copy/verify", verifyCopies)
+    Binding { target: FileOps; property: "verifyCopies"; value: win.verifyCopies }
     property bool gitStatus: boolSetting("view/git", true)
     onGitStatusChanged: Fs.setSetting("view/git", gitStatus)
     property bool recentFiles: boolSetting("view/recent", true)
@@ -758,7 +774,9 @@ ApplicationWindow {
                 { label: "Use this view everywhere", icon: Icons.grid, action: useViewEverywhere },
                 { separator: true },
                 { label: FileOps.canUndo ? FileOps.undoLabel : "Undo", icon: Icons.undo, shortcut: "Ctrl+Z",
-                  enabled: FileOps.canUndo, action: () => FileOps.undo() }
+                  enabled: FileOps.canUndo, action: () => FileOps.undo() },
+                ...(FileOps.canRedo ? [{ label: FileOps.redoLabel, icon: Icons.redo, shortcut: "Ctrl+Shift+Z",
+                                         action: () => FileOps.redo() }] : [])
             ])
             return
         }
@@ -893,6 +911,7 @@ ApplicationWindow {
         }
         const shift = event.modifiers & Qt.ShiftModifier
         if (ctrl && shift && event.key === Qt.Key_N) { newFolder(); event.accepted = true; return }
+        if (ctrl && shift && event.key === Qt.Key_Z) { FileOps.redo(); event.accepted = true; return }
         if (ctrl && !shift) {
             let handled = true
             switch (event.key) {
@@ -900,6 +919,7 @@ ApplicationWindow {
             case Qt.Key_X: copySelection(true); break
             case Qt.Key_V: pasteInto(fileModel.path); break
             case Qt.Key_Z: FileOps.undo(); break
+            case Qt.Key_Y: FileOps.redo(); break
             default: handled = false
             }
             if (handled) { event.accepted = true; return }
@@ -1028,6 +1048,13 @@ ApplicationWindow {
         }
         if (fileModel.count) add("selectAll", "Select all", Icons.selectAll, () => fileModel.selectAll(), { shortcut: "Ctrl+A" })
         if (FileOps.canUndo) add("undo", FileOps.undoLabel, Icons.undo, () => FileOps.undo(), { shortcut: "Ctrl+Z" })
+        if (FileOps.canRedo) add("redo", FileOps.redoLabel, Icons.redo, () => FileOps.redo(), { shortcut: "Ctrl+Shift+Z" })
+        if (FileOps.jobs.count > 0) {
+            add("pauseAll", "Pause everything that's running", Icons.pause, () => FileOps.setAllPaused(true), { keywords: "copy move jobs stop" })
+            add("resumeAll", "Continue everything that's paused", Icons.play, () => FileOps.setAllPaused(false), { keywords: "copy move jobs resume" })
+        }
+        add("verify", win.verifyCopies ? "Stop checking copies" : "Check copies after copying", Icons.shieldCheck,
+            () => win.verifyCopies = !win.verifyCopies, { keywords: "verify compare checksum" })
         if (fileModel.isRecent) {
             if (n) add("forgetRecent", "Remove from Recent", Icons.close, () => Fs.removeRecent(sel), { keywords: "history forget" })
             add("clearRecent", "Clear recent files…", Icons.deleteForever, clearRecent, { keywords: "history forget" })

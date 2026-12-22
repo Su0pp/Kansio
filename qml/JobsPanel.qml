@@ -67,6 +67,9 @@ Column {
             required property string detail
             required property double progress
             required property bool shown
+            required property string jobState
+            readonly property bool waiting: jobState === "waiting"
+            readonly property bool paused: jobState === "paused"
 
             width: root.width
             height: shown ? 84 : 0
@@ -96,7 +99,8 @@ Column {
                                                                           : Theme.primaryContainer
                     Text {
                         anchors.centerIn: parent
-                        text: card.kind === "trash" || card.kind === "delete" ? Icons.trash
+                        text: card.waiting ? Icons.clock : card.paused ? Icons.pause
+                            : card.kind === "trash" || card.kind === "delete" ? Icons.trash
                             : card.kind === "move" ? Icons.move
                             : card.kind === "action" ? Icons.flash
                             : Icons.copy
@@ -107,7 +111,7 @@ Column {
                     }
                     // Expressive: the tile slowly morphs while working.
                     SequentialAnimation on radius {
-                        running: card.visible
+                        running: card.visible && card.jobState === "running"
                         loops: Animation.Infinite
                         NumberAnimation { to: 18; duration: 900; easing.type: Easing.InOutSine }
                         NumberAnimation { to: 10; duration: 900; easing.type: Easing.InOutSine }
@@ -117,7 +121,7 @@ Column {
                 Column {
                     anchors.left: tile.right
                     anchors.leftMargin: 12
-                    anchors.right: cancel.left
+                    anchors.right: pause.left
                     anchors.rightMargin: 6
                     y: 14
                     spacing: 3
@@ -132,7 +136,8 @@ Column {
                     }
                     Text {
                         width: parent.width
-                        text: card.detail || "Preparing…"
+                        text: card.paused ? "Paused" + (card.detail && !card.detail.startsWith("Waiting for") ? "  ·  " + card.detail : "")
+                                          : card.detail || "Preparing…"
                         elide: Text.ElideMiddle
                         font.family: Theme.font
                         font.pixelSize: Theme.textSm
@@ -140,6 +145,16 @@ Column {
                     }
                 }
 
+                IconButton {
+                    id: pause
+                    anchors.right: cancel.left
+                    y: 12
+                    size: 36
+                    iconSize: 18
+                    icon: card.waiting || card.paused ? Icons.play : Icons.pause
+                    tip: card.waiting ? "Start now, without waiting" : card.paused ? "Continue" : "Pause"
+                    onClicked: card.waiting ? FileOps.startNow(card.jobId) : FileOps.setPaused(card.jobId, !card.paused)
+                }
                 IconButton {
                     id: cancel
                     anchors.right: parent.right
@@ -157,7 +172,8 @@ Column {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     anchors.margins: 14
-                    value: card.progress
+                    value: card.waiting ? 0 : card.paused ? Math.max(0, card.progress) : card.progress
+                    opacity: card.jobState === "running" ? 1 : 0.5
                 }
             }
         }

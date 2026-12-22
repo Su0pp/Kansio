@@ -138,9 +138,10 @@ Popup {
             cursorShape: Qt.PointingHandCursor
             onClicked: chip.clicked()
         }
-        ToolTip.visible: tip.length > 0 && chipMouse.containsMouse
-        ToolTip.delay: 500
-        ToolTip.text: tip
+        TipM3 {
+            visible: chip.tip.length > 0 && chipMouse.containsMouse && !chipMouse.pressed
+            text: chip.tip
+        }
     }
 
     component Field: Rectangle {

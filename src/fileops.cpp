@@ -165,6 +165,100 @@ QString trashInfoFor(const QString &path)
     return QFileInfo::exists(info) ? info : QString();
 }
 
+constexpr qint64 kBigJob = 64 << 20;
+constexpr qint64 kChunk = 1 << 20;
+
+// The physical drives behind a path: "nvme0n1" for any partition or encrypted volume on it,
+// or the share's name for a network folder.
+QStringList drivesOf(const QString &path)
+{
+    // Nearest folder that exists (a destination may not yet)
+    QString at = path;
+    while (!QFileInfo::exists(at) && at != QLatin1String("/"))
+        at = QFileInfo(at).absolutePath();
+    const QString device = QString::fromLocal8Bit(QStorageInfo(at).device());
+    QStringList out, todo;
+    const QString node = QFileInfo(device).canonicalFilePath(); // /dev/mapper/x -> /dev/dm-0
+    if (node.startsWith(QLatin1String("/dev/")))
+        todo << node.mid(5);
+    for (int i = 0; i < todo.size() && i < 64; ++i) {
+        const QString sys = QFileInfo(QStringLiteral("/sys/class/block/") + todo[i]).canonicalFilePath();
+        if (sys.isEmpty()) {
+            out << todo[i];
+            continue;
+        }
+        const QStringList under = QDir(sys + QStringLiteral("/slaves")).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        if (!under.isEmpty())
+            todo << under;
+        else if (QFile::exists(sys + QStringLiteral("/partition")))
+            out << QFileInfo(QFileInfo(sys).path()).fileName();
+        else
+            out << QFileInfo(sys).fileName();
+    }
+    out.removeDuplicates();
+    return out.isEmpty() ? QStringList{device} : out;
+}
+
+dev_t deviceOf(const QString &path)
+{
+    struct stat st;
+    return ::lstat(enc(path).constData(), &st) == 0 ? st.st_dev : 0;
+}
+
+// XXH64 (Yann Collet, public algorithm): quick enough to never hold a copy up.
+quint64 hash64(const char *data, size_t len)
+{
+    constexpr quint64 P1 = 11400714785074694791ull, P2 = 14029467366897019727ull, P3 = 1609587929392839161ull,
+                      P4 = 9650029242287828579ull, P5 = 2870177450012600261ull;
+    auto rot = [](quint64 v, int n) { return (v << n) | (v >> (64 - n)); };
+    auto r64 = [](const char *p) { quint64 v; std::memcpy(&v, p, 8); return v; };
+    auto r32 = [](const char *p) { quint32 v; std::memcpy(&v, p, 4); return quint64(v); };
+    auto round = [&](quint64 acc, quint64 in) { return rot(acc + in * P2, 31) * P1; };
+    const char *p = data, *end = data + len;
+    quint64 h;
+    if (len >= 32) {
+        quint64 a = P1 + P2, b = P2, c = 0, d = 0 - P1;
+        for (; p + 32 <= end; p += 32) {
+            a = round(a, r64(p));
+            b = round(b, r64(p + 8));
+            c = round(c, r64(p + 16));
+            d = round(d, r64(p + 24));
+        }
+        h = rot(a, 1) + rot(b, 7) + rot(c, 12) + rot(d, 18);
+        for (quint64 v : {a, b, c, d})
+            h = (h ^ round(0, v)) * P1 + P4;
+    } else {
+        h = P5;
+    }
+    h += len;
+    for (; p + 8 <= end; p += 8)
+        h = rot(h ^ round(0, r64(p)), 27) * P1 + P4;
+    if (p + 4 <= end) {
+        h = rot(h ^ (r32(p) * P1), 23) * P2 + P3;
+        p += 4;
+    }
+    for (; p < end; ++p)
+        h = rot(h ^ (quint8(*p) * P5), 11) * P1;
+    h = (h ^ (h >> 33)) * P2;
+    h = (h ^ (h >> 29)) * P3;
+    return h ^ (h >> 32);
+}
+
+// Reads until the buffer is full or the file ends. -1: error.
+qint64 readFull(QFile &f, char *buf, qint64 size)
+{
+    qint64 got = 0;
+    while (got < size) {
+        const qint64 n = f.read(buf + got, size - got);
+        if (n < 0)
+            return -1;
+        if (n == 0)
+            break;
+        got += n;
+    }
+    return got;
+}
+
 } // namespace
 
 // ============================================================== FileJob
@@ -179,6 +273,48 @@ void FileJob::cancel()
     QMutexLocker lock(&m_mutex);
     m_cancel = true;
     m_wait.wakeAll();
+}
+
+void FileJob::setPaused(bool on)
+{
+    QMutexLocker lock(&m_mutex);
+    m_paused = on;
+    m_wait.wakeAll();
+}
+
+void FileJob::go()
+{
+    QMutexLocker lock(&m_mutex);
+    m_go = true;
+    m_wait.wakeAll();
+}
+
+bool FileJob::stopped()
+{
+    if (m_paused) {
+        QMutexLocker lock(&m_mutex);
+        while (m_paused && !m_cancel)
+            m_wait.wait(&m_mutex);
+    }
+    return m_cancel;
+}
+
+bool FileJob::takeTurn(qint64 bytes, const QStringList &paths)
+{
+    // Small ones are over before a queue would make any sense.
+    if (!mayQueue || bytes < kBigJob)
+        return !m_cancel;
+    QStringList drives;
+    for (const QString &p : paths) {
+        for (const QString &d : drivesOf(p))
+            if (!drives.contains(d))
+                drives << d;
+    }
+    QMutexLocker lock(&m_mutex);
+    emit turnWanted(id, drives);
+    while (!m_go && !m_cancel)
+        m_wait.wait(&m_mutex);
+    return !m_cancel;
 }
 
 void FileJob::answerConflict(int action, bool applyAll)
@@ -217,7 +353,9 @@ void FileJob::tick(const QString &current, bool force)
     if (!force && m_tick.isValid() && m_tick.elapsed() < 80)
         return;
     m_tick.restart();
-    emit progress(id, m_doneBytes, m_totalBytes, m_doneItems, m_totalItems, current);
+    // Reading back is the second half of the work.
+    const double share = verify && m_totalBytes > 0 ? double(m_doneBytes + m_checkedBytes) / (2.0 * double(m_totalBytes)) : -1;
+    emit progress(id, m_doneBytes, m_totalBytes, m_doneItems, m_totalItems, current, share);
 }
 
 void FileJob::addError(const QString &path, const QString &what)
@@ -297,38 +435,59 @@ bool FileJob::copyFile(const QString &src, const QString &dst)
         addError(src, errnoText(errno ? errno : EACCES));
         return false;
     }
+    // Unbuffered: a full disk shows up at the write that hit it, never after the last one.
     QFile out(dst);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Unbuffered)) {
         addError(src, QStringLiteral("Couldn't write: ") + errnoText(errno ? errno : EACCES));
         return false;
     }
-    QByteArray buf(1 << 20, Qt::Uninitialized);
+    QByteArray buf(kChunk, Qt::Uninitialized);
     const QString name = QFileInfo(src).fileName();
+    QList<quint64> sums;
+    qint64 size = 0;
+    auto giveUp = [&](const QString &why) {
+        if (!why.isEmpty())
+            addError(src, why);
+        out.close();
+        QFile::remove(dst);
+        return false;
+    };
     while (true) {
-        if (m_cancel) {
-            out.close();
-            QFile::remove(dst);
-            return false;
-        }
-        const qint64 n = in.read(buf.data(), buf.size());
-        if (n < 0) {
-            addError(src, QStringLiteral("Read error"));
-            out.close();
-            QFile::remove(dst);
-            return false;
-        }
+        if (stopped())
+            return giveUp({});
+        const qint64 n = readFull(in, buf.data(), buf.size());
+        if (n < 0)
+            return giveUp(QStringLiteral("Read error"));
         if (n == 0)
             break;
-        if (out.write(buf.constData(), n) != n) {
-            addError(src, QStringLiteral("Couldn't write (disk full?)"));
-            out.close();
-            QFile::remove(dst);
-            return false;
+        for (qint64 put = 0; put < n;) {
+            const qint64 w = out.write(buf.constData() + put, n - put);
+            if (w <= 0)
+                return giveUp(QStringLiteral("Couldn't write (disk full?)"));
+            put += w;
         }
+        if (verify)
+            sums << hash64(buf.constData(), size_t(n));
+        size += n;
         m_doneBytes += n;
         tick(name);
     }
+    if (verify) {
+        // Onto the drive, and out of memory, so what's compared is what the drive has.
+        if (::fdatasync(out.handle()) != 0)
+            return giveUp(QStringLiteral("Couldn't write: ") + errnoText(errno));
+        ::posix_fadvise(out.handle(), 0, 0, POSIX_FADV_DONTNEED);
+    }
     out.close();
+    if (verify) {
+        if (!matches(dst, sums, size, name)) {
+            QFile::remove(dst);
+            if (!m_cancel)
+                addError(src, QStringLiteral("The copy came out different from the original, so it was removed"));
+            return false;
+        }
+        ++verifiedFiles;
+    }
     out.setPermissions(in.permissions());
     struct stat st;
     if (::stat(enc(src).constData(), &st) == 0)
@@ -336,9 +495,39 @@ bool FileJob::copyFile(const QString &src, const QString &dst)
     return true;
 }
 
-bool FileJob::copyEntry(const QString &src, QString dst, bool topLevel, QString *finalDst)
+bool FileJob::matches(const QString &dst, const QList<quint64> &sums, qint64 size, const QString &name)
 {
-    if (m_cancel)
+    // For Kansio's own tests: damages the copies whose name it's given.
+    static const QString damage = qEnvironmentVariable("KANSIO_TEST_DAMAGE");
+    if (!damage.isEmpty() && name == damage) {
+        QFile f(dst);
+        if (f.open(QIODevice::ReadWrite) && f.seek(size / 2)) {
+            char c = 0;
+            f.peek(&c, 1);
+            c = char(~c);
+            f.write(&c, 1);
+        }
+    }
+    QFile f(dst);
+    if (!f.open(QIODevice::ReadOnly) || f.size() != size)
+        return false;
+    QByteArray buf(kChunk, Qt::Uninitialized);
+    const QString label = QStringLiteral("Checking ") + name;
+    for (const quint64 sum : sums) {
+        if (stopped())
+            return false;
+        const qint64 n = readFull(f, buf.data(), buf.size());
+        if (n <= 0 || hash64(buf.constData(), size_t(n)) != sum)
+            return false;
+        m_checkedBytes += n;
+        tick(label);
+    }
+    return true;
+}
+
+bool FileJob::copyEntry(const QString &src, QString dst, bool topLevel, QString *finalDst, bool replace)
+{
+    if (stopped())
         return false;
     struct stat st;
     if (::lstat(enc(src).constData(), &st) != 0) {
@@ -349,13 +538,16 @@ bool FileJob::copyEntry(const QString &src, QString dst, bool topLevel, QString 
     bool merge = false;
     bool replaceFile = false;
 
-    if (lexists(dst)) {
+    if (replace && !srcDir && lexists(dst) && !isRealDir(dst)) {
+        replaceFile = true;
+    } else if (lexists(dst)) {
         const int a = askConflict(src, dst);
         if (a == CancelJob)
             return false;
         if (a == Skip) {
             const Size s = measure(src);
             m_doneBytes += s.bytes;
+            m_checkedBytes += s.bytes;
             m_doneItems += s.items;
             return false;
         }
@@ -399,7 +591,7 @@ bool FileJob::copyEntry(const QString &src, QString dst, bool topLevel, QString 
             QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
         bool ok = true;
         for (const QString &c : children) {
-            if (m_cancel)
+            if (stopped())
                 return false;
             ok &= copyEntry(joinPath(src, c), joinPath(dst, c), false);
         }
@@ -439,8 +631,10 @@ void FileJob::runCopy()
         m_totalBytes += sz.bytes;
         m_totalItems += sz.items;
     }
+    if (!takeTurn(m_totalBytes, sources + QStringList{dest}))
+        return;
     for (const QString &src : sources) {
-        if (m_cancel)
+        if (stopped())
             break;
         const QString name = QFileInfo(src).fileName();
         if (isRealDir(src) && isInside(dest, src)) {
@@ -485,7 +679,7 @@ bool FileJob::moveEntry(const QString &src, const QString &dstIn, QString *final
             const QStringList children = QDir(src).entryList(
                 QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
             for (const QString &c : children) {
-                if (m_cancel)
+                if (stopped())
                     return false;
                 QString f;
                 ok &= moveEntry(joinPath(src, c), joinPath(dst, c), &f);
@@ -508,7 +702,9 @@ bool FileJob::moveEntry(const QString &src, const QString &dstIn, QString *final
 
     if (::rename(enc(src).constData(), enc(dst).constData()) == 0) {
         m_doneItems += 1;
-        m_doneBytes += measure(dst).bytes; // keeps the bar honest for mixed jobs
+        const qint64 bytes = measure(dst).bytes; // keeps the bar honest for mixed jobs
+        m_doneBytes += bytes;
+        m_checkedBytes += bytes;
         return true;
     }
     if (errno != EXDEV) {
@@ -516,23 +712,29 @@ bool FileJob::moveEntry(const QString &src, const QString &dstIn, QString *final
         return false;
     }
     // Different drive: copy, then remove the original only if everything copied.
+    // A file being replaced stays until its successor is complete.
     const int errorsBefore = errors.size();
-    if (lexists(dst) && !isRealDir(dst))
-        ::unlink(enc(dst).constData());
-    if (!copyEntry(src, dst, true) || errors.size() != errorsBefore || m_cancel)
+    if (!copyEntry(src, dst, true, nullptr, true) || errors.size() != errorsBefore || stopped())
         return false;
     return removeRecursive(src);
 }
 
 void FileJob::runMove()
 {
+    // Within a drive a move is only a rename; between drives it's a copy.
+    const dev_t to = deviceOf(dest);
+    qint64 across = 0;
     for (const QString &s : sources) {
         const Size sz = measure(s);
         m_totalBytes += sz.bytes;
         m_totalItems += sz.items;
+        if (deviceOf(s) != to)
+            across += sz.bytes;
     }
+    if (!takeTurn(across, sources + QStringList{dest}))
+        return;
     for (const QString &src : sources) {
-        if (m_cancel)
+        if (stopped())
             break;
         const QString name = QFileInfo(src).fileName();
         const QString dst = joinPath(dest, name);
@@ -558,7 +760,7 @@ void FileJob::runMovePairs()
 {
     m_totalItems = pairs.size();
     for (const PathPair &p : pairs) {
-        if (m_cancel)
+        if (stopped())
             break;
         if (!lexists(p.first)) {
             addError(p.first, QStringLiteral("It no longer exists"));
@@ -583,7 +785,7 @@ void FileJob::runMovePairs()
 
 bool FileJob::removeRecursive(const QString &path)
 {
-    if (m_cancel)
+    if (stopped())
         return false;
     struct stat st;
     if (::lstat(enc(path).constData(), &st) != 0)
@@ -614,7 +816,7 @@ void FileJob::runDelete()
     for (const QString &s : sources)
         m_totalItems += measure(s).items;
     for (const QString &s : sources) {
-        if (m_cancel)
+        if (stopped())
             break;
         const QString info = trashInfoFor(s);
         if (removeRecursive(s)) {
@@ -708,7 +910,7 @@ void FileJob::runTrash()
 {
     m_totalItems = sources.size();
     for (const QString &s : sources) {
-        if (m_cancel)
+        if (stopped())
             break;
         TrashedItem t;
         if (trashOne(s, t)) {
@@ -724,7 +926,7 @@ void FileJob::runRestore()
 {
     m_totalItems = restoreItems.size();
     for (const TrashedItem &t : restoreItems) {
-        if (m_cancel)
+        if (stopped())
             break;
         if (!lexists(t.trashFile)) {
             addError(t.original, QStringLiteral("It's no longer in the trash"));
@@ -904,7 +1106,7 @@ bool FileJob::extractOne(const QString &archivePath)
         archive_entry *e;
         int rc;
         while ((rc = archive_read_next_header(r.a, &e)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
-            if (m_cancel)
+            if (stopped())
                 return false;
             if (archive_entry_is_encrypted(e)) {
                 if (passphrase.isEmpty()) {
@@ -995,7 +1197,7 @@ bool FileJob::extractOne(const QString &archivePath)
     int rc;
     const QString name = QFileInfo(archivePath).fileName();
     while ((rc = archive_read_next_header(r.a, &e)) == ARCHIVE_OK || rc == ARCHIVE_WARN) {
-        if (m_cancel) {
+        if (stopped()) {
             ok = false;
             break;
         }
@@ -1061,7 +1263,7 @@ bool FileJob::extractOne(const QString &archivePath)
             la_int64_t offset;
             int d;
             while ((d = archive_read_data_block(r.a, &buf, &size, &offset)) == ARCHIVE_OK) {
-                if (m_cancel) {
+                if (stopped()) {
                     ok = false;
                     break;
                 }
@@ -1139,6 +1341,12 @@ int FileJob::run7z(const QStringList &args, const QString &workDir, int passphra
     while (!p.waitForFinished(100)) {
         if (p.state() == QProcess::NotRunning)
             break;
+        if (m_paused && !m_cancel) {
+            const pid_t pid = pid_t(p.processId());
+            if (pid > 0) ::kill(pid, SIGSTOP);
+            stopped();
+            if (pid > 0) ::kill(pid, SIGCONT);
+        }
         if (m_cancel) {
             p.kill();
             p.waitForFinished(3000);
@@ -1160,7 +1368,7 @@ int FileJob::run7z(const QStringList &args, const QString &workDir, int passphra
     }
     all += p.readAll();
     *output = QString::fromLocal8Bit(all);
-    if (m_cancel)
+    if (stopped())
         return -1;
     if (p.exitStatus() != QProcess::NormalExit)
         return 2;
@@ -1173,7 +1381,7 @@ bool FileJob::mergeMove(const QString &from, const QString &to, const QString &a
 {
     const QStringList names = QDir(from).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
     for (const QString &name : names) {
-        if (m_cancel)
+        if (stopped())
             return false;
         const QString src = joinPath(from, name);
         QString dst = joinPath(to, name);
@@ -1301,7 +1509,7 @@ bool FileJob::extract7z(const QString &archivePath)
     if (lexists(staging))
         removeRecursive(staging);
     m_doneItems += size.items;
-    if (!ok || m_cancel) {
+    if (!ok || stopped()) {
         for (auto it = madeHere.crbegin(); it != madeHere.crend(); ++it)
             removeRecursive(*it);
         return false;
@@ -1314,8 +1522,13 @@ bool FileJob::extract7z(const QString &archivePath)
 
 void FileJob::runExtract()
 {
+    qint64 bytes = 0;
+    for (const QString &a : sources)
+        bytes += QFileInfo(a).size();
+    if (!takeTurn(bytes, sources + QStringList{dest}))
+        return;
     for (const QString &a : sources) {
-        if (m_cancel || needsPassphrase)
+        if (stopped() || needsPassphrase)
             break;
         if (extractOne(a))
             ++doneCount;
@@ -1330,6 +1543,8 @@ void FileJob::runCompress()
         m_totalBytes += sz.bytes;
         m_totalItems += sz.items;
     }
+    if (!takeTurn(m_totalBytes, sources + QStringList{dest}))
+        return;
     const QString ext = archiveFormat == QLatin1String("zip") ? QStringLiteral(".zip")
                       : archiveFormat == QLatin1String("7z") ? QStringLiteral(".7z")
                       : QStringLiteral(".") + archiveFormat;
@@ -1438,7 +1653,7 @@ void FileJob::runCompress()
             if (f.open(QIODevice::ReadOnly)) {
                 qint64 n;
                 while ((n = f.read(buf.data(), buf.size())) > 0) {
-                    if (m_cancel) {
+                    if (stopped()) {
                         ok = false;
                         break;
                     }
@@ -1459,7 +1674,7 @@ void FileJob::runCompress()
     };
 
     for (const QString &src : std::as_const(sources)) {
-        if (!ok || m_cancel)
+        if (!ok || stopped())
             break;
         const QString base = QFileInfo(src).absolutePath();
         auto relOf = [&base](const QString &p) {
@@ -1469,7 +1684,7 @@ void FileJob::runCompress()
         if (isRealDir(src)) {
             QDirIterator it(src, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System,
                             QDirIterator::Subdirectories);
-            while (ok && !m_cancel && it.hasNext()) {
+            while (ok && !stopped() && it.hasNext()) {
                 const QString p = it.next();
                 addPath(p, relOf(p));
             }
@@ -1477,7 +1692,7 @@ void FileJob::runCompress()
     }
     const bool closed = archive_write_close(a) == ARCHIVE_OK;
     archive_write_free(a);
-    if (!ok || m_cancel || !closed) {
+    if (!ok || stopped() || !closed) {
         QFile::remove(tmp);
         return;
     }
@@ -1505,6 +1720,7 @@ QVariant JobListModel::data(const QModelIndex &index, int role) const
     case DetailRole: return r.detail;
     case ProgressRole: return r.progress;
     case ShownRole: return r.shown;
+    case StateRole: return r.state;
     }
     return {};
 }
@@ -1512,7 +1728,7 @@ QVariant JobListModel::data(const QModelIndex &index, int role) const
 QHash<int, QByteArray> JobListModel::roleNames() const
 {
     return {{JobIdRole, "jobId"}, {KindRole, "kind"}, {LabelRole, "label"},
-            {DetailRole, "detail"}, {ProgressRole, "progress"}, {ShownRole, "shown"}};
+            {DetailRole, "detail"}, {ProgressRole, "progress"}, {ShownRole, "shown"}, {StateRole, "jobState"}};
 }
 
 int JobListModel::indexOf(int id) const
@@ -1539,6 +1755,36 @@ void JobListModel::update(int id, const QString &detail, double progress)
     m_rows[i].detail = detail;
     m_rows[i].progress = progress;
     emit dataChanged(index(i), index(i), {DetailRole, ProgressRole});
+}
+
+void JobListModel::setState(int id, const QString &state)
+{
+    const int i = indexOf(id);
+    if (i < 0 || m_rows[i].state == state)
+        return;
+    m_rows[i].state = state;
+    emit dataChanged(index(i), index(i), {StateRole});
+    emit countChanged();
+}
+
+QString JobListModel::state(int id) const
+{
+    const int i = indexOf(id);
+    return i < 0 ? QString() : m_rows[i].state;
+}
+
+QString JobListModel::label(int id) const
+{
+    const int i = indexOf(id);
+    return i < 0 ? QString() : m_rows[i].label;
+}
+
+QList<int> JobListModel::ids() const
+{
+    QList<int> out;
+    for (const Row &r : m_rows)
+        out << r.id;
+    return out;
 }
 
 void JobListModel::remove(int id)
@@ -1575,6 +1821,7 @@ FileOps::FileOps(QObject *parent)
     : QObject(parent)
 {
     s_fileOps = this;
+    m_pool.setMaxThreadCount(256);
     m_clock.start();
     // Quick jobs finish before this fires, so they never flash a progress card.
     m_revealTimer.setInterval(100);
@@ -1594,18 +1841,32 @@ FileOps::~FileOps()
 {
     for (FileJob *j : std::as_const(m_running))
         j->cancel();
+    m_pool.waitForDone();
 }
 
 QString FileOps::undoLabel() const
 {
-    return m_undo.isEmpty() ? QString() : m_undo.last().label;
+    return m_undo.isEmpty() ? QString() : QStringLiteral("Undo ") + m_undo.last().label;
+}
+
+QString FileOps::redoLabel() const
+{
+    return m_redo.isEmpty() ? QString() : QStringLiteral("Redo ") + m_redo.last().label;
 }
 
 void FileOps::pushUndo(const UndoEntry &e)
 {
-    m_undo.push_back(e);
-    while (m_undo.size() > 30)
-        m_undo.removeFirst();
+    ++m_epoch;
+    m_redo.clear();
+    keep(e, false);
+}
+
+void FileOps::keep(const UndoEntry &e, bool forRedo)
+{
+    QList<UndoEntry> &list = forRedo ? m_redo : m_undo;
+    list.push_back(e);
+    while (list.size() > 30)
+        list.removeFirst();
     emit undoChanged();
 }
 
@@ -1698,12 +1959,16 @@ int FileOps::start(FileJob *job, const QString &label)
     connect(job, &FileJob::progress, this, &FileOps::onProgress, Qt::QueuedConnection);
     connect(job, &FileJob::conflict, this, &FileOps::conflict, Qt::QueuedConnection);
     connect(job, &FileJob::finished, this, &FileOps::onFinished, Qt::QueuedConnection);
-    (void)QtConcurrent::run([job] { job->run(); });
+    connect(job, &FileJob::turnWanted, this, [this](int id, const QStringList &drives) {
+        m_turns << Turn{id, drives, false, m_jobs.state(id) == QLatin1String("paused")};
+        schedule();
+    }, Qt::QueuedConnection);
+    m_pool.start([job] { job->run(); });
     return id;
 }
 
 void FileOps::onProgress(int id, qint64 doneBytes, qint64 totalBytes, int doneItems, int totalItems,
-                         const QString &current)
+                         const QString &current, double share)
 {
     double p = -1;
     QString detail;
@@ -1724,6 +1989,8 @@ void FileOps::onProgress(int id, qint64 doneBytes, qint64 totalBytes, int doneIt
     }
     if (!current.isEmpty())
         detail = current + QStringLiteral("  ·  ") + detail;
+    if (share >= 0)
+        p = share;
     m_jobs.update(id, detail, std::min(1.0, p));
 }
 
@@ -1733,6 +2000,11 @@ void FileOps::onFinished(int id)
     if (!job)
         return;
     m_jobs.remove(id);
+    m_turns.removeIf([id](const Turn &t) { return t.id == id; });
+    schedule();
+    const bool wasHistory = m_history.contains(id);
+    if (wasHistory)
+        finishHistory(job, m_history.take(id));
 
     const int n = job->doneCount;
     const bool cancelled = job->cancelled();
@@ -1741,13 +2013,13 @@ void FileOps::onFinished(int id)
     case FileJob::Copy:
         kind = QStringLiteral("copy");
         if (job->recordUndo && !job->undoable.isEmpty())
-            pushUndo({UndoEntry::Copy, QStringLiteral("Undo copy"), job->undoable, {}, {}});
+            pushUndo({UndoEntry::Copy, QStringLiteral("copy"), job->undoable, {}, {}});
         break;
     case FileJob::Move:
     case FileJob::MovePairs:
         kind = QStringLiteral("move");
         if (job->recordUndo && !job->moved.isEmpty())
-            pushUndo({UndoEntry::Move, QStringLiteral("Undo move"), {}, job->moved, {}});
+            pushUndo({UndoEntry::Move, QStringLiteral("move"), {}, job->moved, {}});
         if (job->kind == FileJob::Move && n > 0 && job->errors.isEmpty())
             emit message(QStringLiteral("Moved %1 to %2")
                              .arg(n == 1 && !job->created.isEmpty()
@@ -1760,7 +2032,7 @@ void FileOps::onFinished(int id)
         kind = QStringLiteral("trash");
         if (!job->trashed.isEmpty()) {
             if (job->recordUndo)
-                pushUndo({UndoEntry::Trash, QStringLiteral("Undo move to Trash"), {}, {}, job->trashed});
+                pushUndo({UndoEntry::Trash, QStringLiteral("move to Trash"), {}, {}, job->trashed});
             const QString what = job->trashed.size() == 1
                 ? QStringLiteral("“%1”").arg(QFileInfo(job->trashed.first().original).fileName())
                 : itemsText(job->trashed.size());
@@ -1775,7 +2047,7 @@ void FileOps::onFinished(int id)
     case FileJob::Extract:
         kind = QStringLiteral("extract");
         if (job->recordUndo && !job->undoable.isEmpty())
-            pushUndo({UndoEntry::Copy, QStringLiteral("Undo extract"), job->undoable, {}, {}});
+            pushUndo({UndoEntry::Copy, QStringLiteral("extract"), job->undoable, {}, {}});
         if (job->needsPassphrase) {
             emit passphraseNeeded(job->sources, job->dest, job->forceFolder, !job->passphrase.isEmpty());
             job->errors.clear(); // the prompt replaces the error message
@@ -1784,7 +2056,7 @@ void FileOps::onFinished(int id)
     case FileJob::Compress:
         kind = QStringLiteral("compress");
         if (job->recordUndo && !job->undoable.isEmpty())
-            pushUndo({UndoEntry::Copy, QStringLiteral("Undo compress"), job->undoable, {}, {}});
+            pushUndo({UndoEntry::Copy, QStringLiteral("compress"), job->undoable, {}, {}});
         break;
     case FileJob::Restore:
         kind = QStringLiteral("restore");
@@ -1812,8 +2084,96 @@ void FileOps::onFinished(int id)
     QString dest = job->dest;
     if (dest.isEmpty() && !job->created.isEmpty())
         dest = QFileInfo(job->created.first()).absolutePath();
+    if (job->verifiedFiles > 0 && job->errors.isEmpty() && !cancelled)
+        emit message(QStringLiteral("%1 %2 and checked: every file matches")
+                         .arg(job->kind == FileJob::Copy ? QStringLiteral("Copied") : QStringLiteral("Moved"), itemsText(n)),
+                     job->recordUndo, false);
     emit jobDone(id, kind, dest, job->created);
     job->deleteLater();
+    if (wasHistory && !m_steps.isEmpty())
+        step(m_steps.takeFirst());
+}
+
+// ---------------------------------------------------------------- taking turns
+
+// Gives waiting jobs their turn, oldest first, once nothing before them uses the same drives.
+void FileOps::schedule()
+{
+    for (int i = 0; i < m_turns.size(); ++i) {
+        Turn &t = m_turns[i];
+        if (t.granted || t.paused)
+            continue;
+        int inTheWay = 0;
+        for (int k = 0; m_queue && k < m_turns.size() && !inTheWay; ++k) {
+            const Turn &o = m_turns[k];
+            // A paused job steps aside.
+            if (k == i || o.paused || (!o.granted && k > i))
+                continue;
+            for (const QString &d : t.drives)
+                if (o.drives.contains(d))
+                    inTheWay = o.id;
+        }
+        if (inTheWay) {
+            m_jobs.setState(t.id, QStringLiteral("waiting"));
+            m_jobs.update(t.id, QStringLiteral("Waiting for: ") + m_jobs.label(inTheWay), 0);
+            continue;
+        }
+        t.granted = true;
+        m_jobs.setState(t.id, QStringLiteral("running"));
+        if (FileJob *j = m_running.value(t.id))
+            j->go();
+    }
+}
+
+void FileOps::setQueueJobs(bool on)
+{
+    if (on == m_queue)
+        return;
+    m_queue = on;
+    emit optionsChanged();
+    schedule();
+}
+
+void FileOps::startNow(int jobId)
+{
+    for (Turn &t : m_turns) {
+        if (t.id != jobId || t.granted)
+            continue;
+        t.granted = true;
+        t.paused = false;
+        m_jobs.setState(jobId, QStringLiteral("running"));
+        if (FileJob *j = m_running.value(jobId)) {
+            j->setPaused(false);
+            j->go();
+        }
+    }
+}
+
+void FileOps::setPaused(int jobId, bool on)
+{
+    FileJob *j = m_running.value(jobId);
+    if (!j && !m_outside.contains(jobId))
+        return;
+    m_jobs.setState(jobId, on ? QStringLiteral("paused") : QStringLiteral("running"));
+    if (j)
+        j->setPaused(on);
+    else
+        emit pauseRequested(jobId, on);
+    for (Turn &t : m_turns)
+        if (t.id == jobId)
+            t.paused = on;
+    schedule();
+}
+
+void FileOps::setAllPaused(bool on)
+{
+    // Newest first when pausing, so no waiting job gets a turn on the way.
+    QList<int> ids = m_jobs.ids();
+    if (on)
+        std::reverse(ids.begin(), ids.end());
+    for (int id : std::as_const(ids))
+        if ((m_jobs.state(id) == QLatin1String("paused")) != on)
+            setPaused(id, on);
 }
 
 int FileOps::copy(const QStringList &paths, const QString &destDir)
@@ -1823,6 +2183,7 @@ int FileOps::copy(const QStringList &paths, const QString &destDir)
     auto *job = new FileJob(m_nextId++, FileJob::Copy, this);
     job->sources = paths;
     job->dest = QDir::cleanPath(destDir);
+    job->verify = m_verify;
     return start(job, QStringLiteral("Copying %1 to %2").arg(describe(paths), folderName(job->dest)));
 }
 
@@ -1833,6 +2194,7 @@ int FileOps::move(const QStringList &paths, const QString &destDir)
     auto *job = new FileJob(m_nextId++, FileJob::Move, this);
     job->sources = paths;
     job->dest = QDir::cleanPath(destDir);
+    job->verify = m_verify;
     return start(job, QStringLiteral("Moving %1 to %2").arg(describe(paths), folderName(job->dest)));
 }
 
@@ -2030,7 +2392,7 @@ QString FileOps::rename(const QString &path, const QString &newNameIn)
     const QString target = joinPath(dir, newName);
     if (::rename(enc(path).constData(), enc(target).constData()) != 0)
         return errnoText(errno);
-    pushUndo({UndoEntry::Rename, QStringLiteral("Undo rename"), {}, {PathPair(path, target)}, {}});
+    pushUndo({UndoEntry::Rename, QStringLiteral("rename"), {}, {PathPair(path, target)}, {}});
     return {};
 }
 
@@ -2093,7 +2455,7 @@ QString FileOps::batchRename(const QVariantList &pairsIn)
     const QString err = renamePairsSafely(pairs);
     if (!err.isEmpty())
         return err;
-    pushUndo({UndoEntry::Rename, QStringLiteral("Undo rename"), {}, pairs, {}});
+    pushUndo({UndoEntry::Rename, QStringLiteral("rename"), {}, pairs, {}});
     emit message(QStringLiteral("Renamed %1").arg(itemsText(pairs.size())), true, false);
     return {};
 }
@@ -2107,7 +2469,7 @@ QString FileOps::createFolder(const QString &dir)
         emit message(QStringLiteral("Couldn't create a folder here: ") + errnoText(errno), false, true);
         return {};
     }
-    pushUndo({UndoEntry::NewFolder, QStringLiteral("Undo new folder"), {path}, {}, {}});
+    pushUndo({UndoEntry::NewFolder, QStringLiteral("new folder"), {path}, {}, {}});
     return path;
 }
 
@@ -2190,21 +2552,83 @@ QString FileOps::createFile(const QString &dir, const QString &templatePath)
         return {};
     }
     // Undo removes it only while it's still as created (same size), so no work is lost.
-    pushUndo({UndoEntry::NewFile, QStringLiteral("Undo new file"), {path, QString::number(QFileInfo(path).size())}, {}, {}});
+    pushUndo({UndoEntry::NewFile, QStringLiteral("new file"), {path, QString::number(QFileInfo(path).size())}, {}, {}, {}, 0});
     return path;
 }
 
-void FileOps::undo()
-{
-    if (m_undo.isEmpty())
-        return;
-    const UndoEntry e = m_undo.takeLast();
-    emit undoChanged();
+// ---------------------------------------------------------------- undo and redo
 
+// One step back or forward. While one is still running (moving files back, say), further
+// steps wait: they build on its result.
+void FileOps::step(bool redo)
+{
+    if (!m_history.isEmpty()) {
+        m_steps << redo;
+        return;
+    }
+    QList<UndoEntry> &list = redo ? m_redo : m_undo;
+    if (list.isEmpty()) {
+        m_steps.clear();
+        return;
+    }
+    const UndoEntry e = list.takeLast();
+    emit undoChanged();
+    if (redo)
+        redoOne(e);
+    else
+        undoOne(e);
+    if (m_history.isEmpty() && !m_steps.isEmpty())
+        step(m_steps.takeFirst());
+}
+
+void FileOps::startHistory(FileJob *job, const QString &label, const UndoEntry &e, bool redo)
+{
+    job->recordUndo = false;
+    job->mayQueue = false;
+    m_history.insert(job->id, HistoryJob{e, redo, m_epoch});
+    start(job, label);
+}
+
+// What an undo did becomes the thing to redo, and the other way round.
+void FileOps::finishHistory(FileJob *job, const HistoryJob &h)
+{
+    // Something new was done meanwhile: going forward from here no longer makes sense.
+    if (!h.redo && h.epoch != m_epoch)
+        return;
+    UndoEntry e = h.entry;
+    bool any = false;
+    switch (e.type) {
+    case UndoEntry::Copy:  // undone: the copies went to the trash; redone: they came back
+        e.trashed = job->trashed;
+        e.paths = job->created;
+        any = h.redo ? !e.paths.isEmpty() : !e.trashed.isEmpty();
+        break;
+    case UndoEntry::Move:
+        e.pairs.clear();
+        for (const PathPair &p : std::as_const(job->moved))
+            e.pairs << (h.redo ? p : PathPair(p.second, p.first));
+        any = !e.pairs.isEmpty();
+        break;
+    case UndoEntry::Trash:
+        e.trashed = job->trashed;
+        e.paths = job->created;
+        any = h.redo ? !e.trashed.isEmpty() : !e.paths.isEmpty();
+        break;
+    default:
+        break;
+    }
+    if (any)
+        keep(e, !h.redo);
+    else if (job->cancelled())
+        keep(h.entry, h.redo); // stopped before anything happened: as it was
+}
+
+void FileOps::undoOne(UndoEntry e)
+{
     switch (e.type) {
     case UndoEntry::Rename: {
         QList<PathPair> back;
-        for (const PathPair &p : e.pairs)
+        for (const PathPair &p : std::as_const(e.pairs))
             back << PathPair(p.second, p.first);
         const QString err = renamePairsSafely(back);
         if (!err.isEmpty()) {
@@ -2212,60 +2636,160 @@ void FileOps::undo()
             return;
         }
         QStringList restored;
-        for (const PathPair &p : e.pairs)
+        for (const PathPair &p : std::as_const(e.pairs))
             restored << p.first;
+        keep(e, true);
         emit jobDone(-1, QStringLiteral("undo"), QFileInfo(e.pairs.first().first).absolutePath(), restored);
         return;
     }
     case UndoEntry::Links: {
-        for (const QString &p : e.paths) {
+        e.pairs.clear();
+        for (const QString &p : std::as_const(e.paths)) {
             struct stat st;
-            if (::lstat(enc(p).constData(), &st) == 0 && S_ISLNK(st.st_mode))
-                ::unlink(enc(p).constData());
+            if (::lstat(enc(p).constData(), &st) != 0 || !S_ISLNK(st.st_mode))
+                continue;
+            QByteArray target(PATH_MAX, Qt::Uninitialized);
+            const ssize_t len = ::readlink(enc(p).constData(), target.data(), size_t(target.size()));
+            if (::unlink(enc(p).constData()) == 0 && len > 0)
+                e.pairs << PathPair(QFile::decodeName(target.left(len)), p);
         }
+        if (!e.pairs.isEmpty())
+            keep(e, true);
         return;
     }
     case UndoEntry::NewFile: {
         const QString p = e.paths.value(0);
-        const QFileInfo fi(p);
-        if (!fi.exists())
+        QFile f(p);
+        if (!f.exists())
             return;
-        if (QString::number(fi.size()) != e.paths.value(1)) {
+        if (QString::number(f.size()) != e.paths.value(1)) {
             emit message(QStringLiteral("Can't undo: the file has been changed since"), false, true);
             return;
         }
-        ::unlink(enc(p).constData());
+        // Templates are small; a huge one just can't be redone.
+        struct stat st;
+        const bool again = f.size() <= (16 << 20) && ::stat(enc(p).constData(), &st) == 0 && f.open(QIODevice::ReadOnly);
+        if (again) {
+            e.content = f.readAll();
+            e.mode = int(st.st_mode & 07777);
+        }
+        f.close();
+        if (::unlink(enc(p).constData()) == 0 && again)
+            keep(e, true);
         return;
     }
     case UndoEntry::NewFolder: {
         const QString p = e.paths.first();
         if (::rmdir(enc(p).constData()) != 0)
             emit message(QStringLiteral("Can't undo: the folder isn't empty anymore"), false, true);
+        else
+            keep(e, true);
         return;
     }
     case UndoEntry::Copy: {
         // Copies go to the trash rather than being deleted, just in case.
         auto *job = new FileJob(m_nextId++, FileJob::Trash, this);
         job->sources = e.paths;
-        job->recordUndo = false;
-        start(job, QStringLiteral("Undoing copy"));
+        startHistory(job, QStringLiteral("Undoing copy"), e, false);
         return;
     }
     case UndoEntry::Move: {
         auto *job = new FileJob(m_nextId++, FileJob::MovePairs, this);
-        for (const PathPair &p : e.pairs)
+        for (const PathPair &p : std::as_const(e.pairs))
             job->pairs << PathPair(p.second, p.first);
-        job->recordUndo = false;
         job->dest = QFileInfo(e.pairs.first().first).absolutePath();
-        start(job, QStringLiteral("Moving %1 back").arg(itemsText(e.pairs.size())));
+        startHistory(job, QStringLiteral("Moving %1 back").arg(itemsText(e.pairs.size())), e, false);
         return;
     }
     case UndoEntry::Trash: {
         auto *job = new FileJob(m_nextId++, FileJob::Restore, this);
         job->restoreItems = e.trashed;
-        job->recordUndo = false;
         job->dest = QFileInfo(e.trashed.first().original).absolutePath();
-        start(job, QStringLiteral("Restoring %1").arg(itemsText(e.trashed.size())));
+        startHistory(job, QStringLiteral("Restoring %1").arg(itemsText(e.trashed.size())), e, false);
+        return;
+    }
+    }
+}
+
+void FileOps::redoOne(const UndoEntry &e)
+{
+    auto failed = [this](const QString &why) { emit message(QStringLiteral("Can't redo: ") + why, false, true); };
+    switch (e.type) {
+    case UndoEntry::Rename: {
+        const QString err = renamePairsSafely(e.pairs);
+        if (!err.isEmpty()) {
+            failed(err);
+            return;
+        }
+        QStringList now;
+        for (const PathPair &p : e.pairs)
+            now << p.second;
+        keep(e, false);
+        emit jobDone(-1, QStringLiteral("undo"), QFileInfo(now.first()).absolutePath(), now);
+        return;
+    }
+    case UndoEntry::Links: {
+        UndoEntry made = e;
+        made.paths.clear();
+        for (const PathPair &p : e.pairs) {
+            if (::symlink(enc(p.first).constData(), enc(p.second).constData()) == 0)
+                made.paths << p.second;
+            else
+                failed(errnoText(errno));
+        }
+        if (made.paths.isEmpty())
+            return;
+        keep(made, false);
+        emit jobDone(-1, QStringLiteral("link"), QFileInfo(made.paths.first()).absolutePath(), made.paths);
+        return;
+    }
+    case UndoEntry::NewFile: {
+        const QString p = e.paths.first();
+        const int fd = ::open(enc(p).constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0) {
+            failed(errnoText(errno));
+            return;
+        }
+        const bool ok = ::write(fd, e.content.constData(), size_t(e.content.size())) == e.content.size();
+        ::fchmod(fd, mode_t(e.mode));
+        ::close(fd);
+        if (!ok) {
+            ::unlink(enc(p).constData());
+            failed(QStringLiteral("Not enough free space"));
+            return;
+        }
+        keep(e, false);
+        emit jobDone(-1, QStringLiteral("undo"), QFileInfo(p).absolutePath(), {p});
+        return;
+    }
+    case UndoEntry::NewFolder: {
+        const QString p = e.paths.first();
+        if (::mkdir(enc(p).constData(), 0777) != 0) {
+            failed(errnoText(errno));
+            return;
+        }
+        keep(e, false);
+        emit jobDone(-1, QStringLiteral("undo"), QFileInfo(p).absolutePath(), {p});
+        return;
+    }
+    case UndoEntry::Copy: {
+        auto *job = new FileJob(m_nextId++, FileJob::Restore, this);
+        job->restoreItems = e.trashed;
+        job->dest = QFileInfo(e.trashed.first().original).absolutePath();
+        startHistory(job, QStringLiteral("Bringing %1 back").arg(itemsText(e.trashed.size())), e, true);
+        return;
+    }
+    case UndoEntry::Move: {
+        auto *job = new FileJob(m_nextId++, FileJob::MovePairs, this);
+        job->pairs = e.pairs;
+        job->dest = QFileInfo(e.pairs.first().second).absolutePath();
+        startHistory(job, QStringLiteral("Moving %1 again").arg(itemsText(e.pairs.size())), e, true);
+        return;
+    }
+    case UndoEntry::Trash: {
+        auto *job = new FileJob(m_nextId++, FileJob::Trash, this);
+        job->sources = e.paths;
+        startHistory(job, QStringLiteral("Moving %1 to Trash").arg(itemsText(e.paths.size())), e, true);
         return;
     }
     }
@@ -2357,7 +2881,7 @@ int FileOps::drop(const QStringList &urls, const QString &destDir, int modifiers
                 emit message(QStringLiteral("Couldn't create a link: ") + errnoText(errno), false, true);
         }
         if (!made.isEmpty()) {
-            pushUndo({UndoEntry::Links, QStringLiteral("Undo link"), made, {}, {}});
+            pushUndo({UndoEntry::Links, QStringLiteral("link"), made, {}, {}});
             emit jobDone(-1, QStringLiteral("link"), destDir, made);
         }
         break;

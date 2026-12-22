@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import Kansio
 
 Rectangle {
@@ -120,10 +119,14 @@ Rectangle {
         hoverEnabled: true
         acceptedButtons: Qt.NoButton
     }
-    ToolTip.visible: gitMouse.containsMouse && inRepo
-    ToolTip.delay: 500
-    ToolTip.text: !inRepo ? "" : [git.detached ? "Git: at commit " + git.branch + ", not on a branch" : "Git branch " + git.branch,
-                                  git.ahead ? git.ahead + (git.ahead === 1 ? " commit" : " commits") + " to push" : "",
-                                  git.behind ? git.behind + (git.behind === 1 ? " commit" : " commits") + " to pull" : "",
-                                  git.changes ? git.changes + " changed in this folder and below" : "Nothing changed here"].filter(x => x).join("\n")
+    TipM3 {
+        parent: gitRow
+        above: true
+        visible: gitMouse.containsMouse && root.inRepo
+        text: !root.inRepo ? "" : [
+            root.git.detached ? "Git: at commit " + root.git.branch + ", not on a branch" : "Git branch " + root.git.branch,
+            root.git.ahead ? root.git.ahead + (root.git.ahead === 1 ? " commit" : " commits") + " to push" : "",
+            root.git.behind ? root.git.behind + (root.git.behind === 1 ? " commit" : " commits") + " to pull" : "",
+            root.git.changes ? root.git.changes + " changed in this folder and below" : "Nothing changed here"].filter(x => x).join("\n")
+    }
 }

@@ -115,7 +115,12 @@ Actions::Actions(QObject *parent)
     reload();
     // Made in QML after FileOps in practice; the call makes sure of it either way.
     QTimer::singleShot(0, this, [this] {
-        if (FileOps *ops = FileOps::instance())
+        if (FileOps *ops = FileOps::instance()) {
+            connect(ops, &FileOps::pauseRequested, this, [this](int id, bool on) {
+                for (Run *r : std::as_const(m_runs))
+                    if (r->job == id && r->proc && r->proc->processId() > 0)
+                        ::kill(-pid_t(r->proc->processId()), on ? SIGSTOP : SIGCONT);
+            });
             connect(ops, &FileOps::cancelRequested, this, [this](int id) {
                 for (Run *r : std::as_const(m_runs)) {
                     if (r->job != id || r->cancelled)
@@ -128,9 +133,11 @@ Actions::Actions(QObject *parent)
                     if (pid <= 0)
                         continue;
                     ::kill(-pid, SIGTERM);
+                    ::kill(-pid, SIGCONT); // a paused one only notices once it runs again
                     QTimer::singleShot(3000, r->proc, [pid] { ::kill(-pid, SIGKILL); });
                 }
             });
+        }
     });
 }
 
@@ -139,8 +146,10 @@ Actions::~Actions()
     for (Run *r : std::as_const(m_runs)) {
         if (r->proc) {
             r->proc->disconnect(this);
-            if (r->proc->processId() > 0)
+            if (r->proc->processId() > 0) {
                 ::kill(-pid_t(r->proc->processId()), SIGTERM);
+                ::kill(-pid_t(r->proc->processId()), SIGCONT);
+            }
         }
         delete r;
     }

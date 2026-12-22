@@ -393,6 +393,24 @@ Popup {
                     }
                 }
 
+                SectionLabel { text: "Copying and moving" }
+                Row_ {
+                    first: true
+                    icon: Icons.clock
+                    title: "One at a time on the same drive"
+                    subtitle: "Big copies wait for each other instead of slowing each other down. Small ones never wait"
+                    onClicked: root.app.queueJobs = !root.app.queueJobs
+                    Switch_ { checked: root.app.queueJobs; onToggled: root.app.queueJobs = !checked }
+                }
+                Row_ {
+                    last: true
+                    icon: Icons.shieldCheck
+                    title: "Check copies"
+                    subtitle: "Reads every copied file back from the drive and compares it with the original. Takes about twice as long"
+                    onClicked: root.app.verifyCopies = !root.app.verifyCopies
+                    Switch_ { checked: root.app.verifyCopies; onToggled: root.app.verifyCopies = !checked }
+                }
+
                 SectionLabel { text: "Quick Look" }
                 Row_ {
                     first: true

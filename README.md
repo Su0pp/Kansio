@@ -36,12 +36,16 @@
 ### Files
 - Copy, cut, paste and drag and drop, interoperable with Nautilus, Dolphin, Thunar, browsers
   and chat apps
-- Background jobs with progress and cancel; cancelling never leaves half-written files
+- Background jobs with progress, pause and cancel; cancelling never leaves half-written files
+- Big copies on the same drive wait for each other, small ones go straight through, and a waiting one
+  can be started by hand
+- Optional check after copying: every file is read back from the drive and compared, and a move
+  between drives only removes the original once its copy matches
 - "Already exists" dialog: replace, merge folders, keep both or skip, optionally for all
 - Trash that follows the freedesktop.org spec (per-drive trash folders, restore, empty)
 - Inline and batch rename (find & replace with regex, numbering, change case) with a live preview
 - New file (with `~/Templates` support) and new folder
-- Undo for copy, move, trash, rename, new file and new folder
+- Undo and redo for copy, move, trash, rename, compress, extract, links, new file and new folder
 - Permission editor: owner, group and read / write / run for each class, applied to many items
   at once or to everything inside a folder; asks for the administrator password (polkit) only
   for items that need it
@@ -243,7 +247,7 @@ Try the picker without the portal: `kansio --pick open|save|folder [--multiple] 
 | F2 | Rename (several selected: batch rename) |
 | Delete / Shift+Delete | Move to Trash / delete permanently |
 | Ctrl+Shift+N / Ctrl+Alt+N | New folder / new file |
-| Ctrl+Z | Undo |
+| Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y | Undo / redo |
 | Ctrl+A | Select all |
 | Ctrl+1 / Ctrl+2 | Grid / list view |
 | Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0 | Icon size |
@@ -265,7 +269,7 @@ copy, Shift to move, or Ctrl+Shift to create links.
 ### Settings
 
 Settings (Ctrl+, or the gear button) covers colours, layout, icon size, thumbnails, hidden files,
-sort order, the default search scope, git status, custom actions, the sidebar and details pane, reopening tabs, and drawing
+sort order, the default search scope, git status, custom actions, queueing and checking copies, the sidebar and details pane, reopening tabs, and drawing
 without the GPU (uses much less memory, slightly less smooth). Everything is stored in
 `~/.config/kansio/kansio.conf`.
 
@@ -326,7 +330,7 @@ The main window's class is `kansio`, file pickers are `kansio-picker`.
 |---|---|
 | `src/main.cpp` | Startup, `--portal` and `--pick` modes |
 | `src/filemodel.*` | Folder listing, sorting, selection, history, search |
-| `src/fileops.*` | Copy, move, trash, rename, archives, undo |
+| `src/fileops.*` | Copy, move, trash, rename, archives, queue, undo and redo |
 | `src/thumbnails.*`, `src/thumbextra.*`, `src/coverart.*` | Thumbnails and previews |
 | `src/fileinfo.*` | Details pane data (sizes, media info, text preview) |
 | `src/drives.*`, `src/drives_gio.cpp` | UDisks2 drives; phones and shares through GVfs |

@@ -74,28 +74,8 @@ Item {
         onClicked: root.clicked()
     }
 
-    ToolTip {
-        id: tipPopup
+    TipM3 {
         visible: root.tip.length > 0 && mouse.containsMouse && !mouse.pressed
-        delay: 600
-        y: root.height + 6
-        x: (root.width - implicitWidth) / 2
-        padding: 0
-        contentItem: Text {
-            text: root.tip
-            color: Theme.textColor
-            font.family: Theme.font
-            font.pixelSize: Theme.textSm
-            leftPadding: 10; rightPadding: 10; topPadding: 6; bottomPadding: 6
-        }
-        background: Rectangle {
-            color: Theme.surfaceContainerHighest
-            radius: Theme.radiusSm
-        }
-        enter: Transition {
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.durEffects }
-        }
-        // No fade-out: a lingering tooltip would swallow clicks on whatever is under it.
-        exit: Transition {}
+        text: root.tip
     }
 }

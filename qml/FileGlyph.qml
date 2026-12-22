@@ -77,26 +77,18 @@ Item {
 
     // Git badge: a letter for files, a dot for folders with changes inside
     property string gitState: ""
-    Rectangle {
-        visible: root.gitState.length > 0
+    Loader {
+        id: badge
+        active: root.gitState.length > 0
         readonly property bool dot: root.folderLike && root.gitState !== "untracked" && root.gitState !== "conflict"
-        width: dot ? 14 : Math.max(18, Math.min(26, root.size * 0.26))
-        height: width
-        radius: width / 2
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.margins: dot ? -2 : -5
-        color: Icons.gitColor(root.gitState)
-        border.width: 2
-        border.color: root.selected ? Theme.primaryContainer : Theme.surface
-        Text {
-            visible: !parent.dot
-            anchors.centerIn: parent
-            text: Icons.gitLetter(root.gitState)
-            font.family: Theme.font
-            font.pixelSize: Math.round(parent.width * 0.56)
-            font.weight: Font.Bold
-            color: Theme.bgDark
+        // Whole pixels, or the circle and its letter blur
+        x: Math.round(root.width - width + (dot ? 2 : 6))
+        y: dot ? -2 : -6
+        sourceComponent: GitBadge {
+            gitState: root.gitState
+            dot: badge.dot
+            size: 2 * Math.round(Math.max(20, Math.min(28, root.size * 0.26)) / 2)
+            border.color: root.selected ? Theme.primaryContainer : Theme.surface
         }
     }
 

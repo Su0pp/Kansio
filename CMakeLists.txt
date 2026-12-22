@@ -75,6 +75,8 @@ set(KANSIO_QML
     CommandPalette.qml
     MediaView.qml
     ActionDialog.qml
+    TipM3.qml
+    GitBadge.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)

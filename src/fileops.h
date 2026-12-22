@@ -6,6 +6,7 @@
 #include <QMutex>
 #include <QObject>
 #include <QSet>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVariant>
 #include <QWaitCondition>
@@ -33,6 +34,8 @@ public:
 
     void run();
     void cancel();
+    void setPaused(bool on);
+    void go(); // its turn has come (see turnWanted)
     void answerConflict(int action, bool applyAll);
     bool cancelled() const { return m_cancel.load(); }
 
@@ -43,6 +46,8 @@ public:
     QList<PathPair> pairs;           // MovePairs
     QList<TrashedItem> restoreItems; // Restore
     bool recordUndo = true;
+    bool mayQueue = true;    // big jobs wait for others that use the same drives
+    bool verify = false;     // read copies back and compare them with the original
     bool announce = false; // show a "done" message (explicit restores)
 
     // Archives
@@ -60,10 +65,14 @@ public:
     QList<TrashedItem> trashed;
     QStringList errors;
     int doneCount = 0;
+    int verifiedFiles = 0;
 
 signals:
+    // `share` is how much of the whole is done (0..1), or -1 to go by the bytes or items.
     void progress(int id, qint64 doneBytes, qint64 totalBytes, int doneItems, int totalItems,
-                  const QString &current);
+                  const QString &current, double share);
+    // A big job is about to start on these drives; it waits for go().
+    void turnWanted(int id, const QStringList &drives);
     void conflict(int id, const QVariantMap &info);
     void finished(int id);
 
@@ -102,8 +111,16 @@ private:
               const QString &label, QString *output);
 
     // Returns false if the entry was skipped/failed. `dst` may be changed (keep both).
-    bool copyEntry(const QString &src, QString dst, bool topLevel, QString *finalDst = nullptr);
+    // `replace`: a file already there is replaced without asking.
+    bool copyEntry(const QString &src, QString dst, bool topLevel, QString *finalDst = nullptr,
+                   bool replace = false);
     bool copyFile(const QString &src, const QString &dst);
+    // Reads the copy from the drive again; `sums` has a hash for each MiB of the original.
+    bool matches(const QString &dst, const QList<quint64> &sums, qint64 size, const QString &name);
+    // For loops to call between steps: waits here while paused. True when cancelled.
+    bool stopped();
+    // Waits until no other big job is using the drives of these paths. False when cancelled.
+    bool takeTurn(qint64 bytes, const QStringList &paths);
     bool moveEntry(const QString &src, const QString &dst, QString *finalDst);
     bool removeRecursive(const QString &path);
     bool trashOne(const QString &path, TrashedItem &out);
@@ -115,6 +132,8 @@ private:
     void tick(const QString &current, bool force = false);
 
     std::atomic<bool> m_cancel{false};
+    std::atomic<bool> m_paused{false};
+    bool m_go = false;
     QMutex m_mutex;
     QWaitCondition m_wait;
     int m_answer = Ask;
@@ -122,6 +141,7 @@ private:
     int m_remember[3] = {Ask, Ask, Ask}; // file/file, dir/dir, mismatch
 
     qint64 m_totalBytes = 0, m_doneBytes = 0;
+    qint64 m_checkedBytes = 0; // read back so far (verify)
     int m_totalItems = 0, m_doneItems = 0;
     QElapsedTimer m_tick;
 };
@@ -133,7 +153,7 @@ class JobListModel : public QAbstractListModel
     QML_ANONYMOUS
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 public:
-    enum Roles { JobIdRole = Qt::UserRole + 1, KindRole, LabelRole, DetailRole, ProgressRole, ShownRole };
+    enum Roles { JobIdRole = Qt::UserRole + 1, KindRole, LabelRole, DetailRole, ProgressRole, ShownRole, StateRole };
 
     struct Row {
         int id = 0;
@@ -141,6 +161,7 @@ public:
         double progress = 0; // -1 = indeterminate
         bool shown = false;
         qint64 started = 0;
+        QString state = QStringLiteral("running"); // or "waiting", "paused"
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -151,6 +172,10 @@ public:
 
     void add(const Row &r);
     void update(int id, const QString &detail, double progress);
+    void setState(int id, const QString &state);
+    QString state(int id) const;
+    QString label(int id) const;
+    QList<int> ids() const;
     void remove(int id);
     void reveal(qint64 nowMs, qint64 afterMs);
 
@@ -171,6 +196,12 @@ class FileOps : public QObject
     Q_PROPERTY(JobListModel *jobs READ jobs CONSTANT)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoChanged)
     Q_PROPERTY(QString undoLabel READ undoLabel NOTIFY undoChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoChanged)
+    Q_PROPERTY(QString redoLabel READ redoLabel NOTIFY undoChanged)
+    // Big jobs on the same drive run one after the other.
+    Q_PROPERTY(bool queueJobs MEMBER m_queue WRITE setQueueJobs NOTIFY optionsChanged)
+    // Copies are read back and compared.
+    Q_PROPERTY(bool verifyCopies MEMBER m_verify NOTIFY optionsChanged)
     Q_PROPERTY(bool canPaste READ canPaste NOTIFY clipboardChanged)
     Q_PROPERTY(bool clipboardIsCut READ clipboardIsCut NOTIFY clipboardChanged)
     Q_PROPERTY(QStringList cutPaths READ cutPaths NOTIFY clipboardChanged)
@@ -182,6 +213,9 @@ public:
     JobListModel *jobs() { return &m_jobs; }
     bool canUndo() const { return !m_undo.isEmpty(); }
     QString undoLabel() const;
+    bool canRedo() const { return !m_redo.isEmpty(); }
+    QString redoLabel() const;
+    void setQueueJobs(bool on);
     bool canPaste() const { return !m_clipPaths.isEmpty(); }
     bool clipboardIsCut() const { return m_clipCut; }
     QStringList cutPaths() const { return m_clipCut ? m_clipPaths : QStringList(); }
@@ -233,7 +267,12 @@ public:
     Q_INVOKABLE int dropAction(const QStringList &urls, const QString &destDir, int modifiers) const;
     // "file:///a\r\nfile:///b\r\n" for text/uri-list
     Q_INVOKABLE QString uriList(const QStringList &paths) const;
-    Q_INVOKABLE void undo();
+    Q_INVOKABLE void undo() { step(false); }
+    Q_INVOKABLE void redo() { step(true); }
+    Q_INVOKABLE void setPaused(int jobId, bool on);
+    Q_INVOKABLE void setAllPaused(bool on);
+    // A waiting job starts without waiting any longer.
+    Q_INVOKABLE void startNow(int jobId);
     Q_INVOKABLE void cancel(int jobId);
     Q_INVOKABLE void resolveConflict(int jobId, int action, bool applyAll);
     Q_INVOKABLE bool openTerminal(const QString &dir);
@@ -265,6 +304,8 @@ public:
 
 signals:
     void cancelRequested(int jobId);
+    void pauseRequested(int jobId, bool on);
+    void optionsChanged();
     void undoChanged();
     void clipboardChanged();
     void conflict(int jobId, const QVariantMap &info);
@@ -278,24 +319,54 @@ signals:
 private:
     struct UndoEntry {
         enum Type { Rename, NewFolder, NewFile, Copy, Move, Trash, Links } type;
-        QString label;
+        QString label;          // "copy": what "Undo copy" and "Redo copy" say
         QStringList paths;
-        QList<PathPair> pairs;
+        QList<PathPair> pairs;  // always (old place, new place); Links: (target, link)
         QList<TrashedItem> trashed;
+        QByteArray content;     // NewFile: for making it again
+        int mode = 0;
+    };
+    // An undo or redo that's running as a job.
+    struct HistoryJob {
+        UndoEntry entry;
+        bool redo = false;
+        int epoch = 0;
+    };
+    // A big job, waiting for its turn or having it.
+    struct Turn {
+        int id = 0;
+        QStringList drives;
+        bool granted = false;
+        bool paused = false;
     };
 
     int start(FileJob *job, const QString &label);
     void onProgress(int id, qint64 doneBytes, qint64 totalBytes, int doneItems, int totalItems,
-                    const QString &current);
+                    const QString &current, double share);
     void onFinished(int id);
-    void pushUndo(const UndoEntry &e);
+    void pushUndo(const UndoEntry &e);  // something new was done: there's nothing to redo now
+    void keep(const UndoEntry &e, bool forRedo);
+    void step(bool redo);
+    void undoOne(UndoEntry e);
+    void redoOne(const UndoEntry &e);
+    void startHistory(FileJob *job, const QString &label, const UndoEntry &e, bool redo);
+    void finishHistory(FileJob *job, const HistoryJob &h);
+    void schedule();
     void readClipboard();
 
     JobListModel m_jobs;
     QHash<int, FileJob *> m_running;
     QSet<int> m_outside;
     int m_nextId = 1;
-    QList<UndoEntry> m_undo;
+    QList<UndoEntry> m_undo, m_redo;
+    QHash<int, HistoryJob> m_history;  // at most one runs
+    QList<bool> m_steps;               // undo (false) / redo (true) asked for meanwhile
+    int m_epoch = 0;                   // counts new entries
+    QList<Turn> m_turns;
+    bool m_queue = true;
+    bool m_verify = false;
+    // Jobs may sit paused or waiting, so they don't take threads from the rest of the app.
+    QThreadPool m_pool;
     QStringList m_clipPaths;
     bool m_clipCut = false;
     QTimer m_revealTimer;
