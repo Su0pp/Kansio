@@ -1,10 +1,13 @@
 import QtQuick
+import QtQuick.Controls
 import Kansio
 
 Rectangle {
     id: root
 
     property FileModel model
+    property GitStatus git: null
+    readonly property bool inRepo: git !== null && git.active && git.inRepo
 
     readonly property string summary: {
         if (!model) return ""
@@ -28,7 +31,7 @@ Rectangle {
     }
 
     implicitHeight: 32
-    implicitWidth: label.implicitWidth + 28 + (spinner.visible ? 22 : 0)
+    implicitWidth: label.implicitWidth + 28 + (spinner.visible ? 22 : 0) + (inRepo ? gitRow.width + 12 : 0)
     radius: height / 2
     color: Theme.surfaceContainerHigh
 
@@ -66,4 +69,61 @@ Rectangle {
         font.pixelSize: Theme.textSm
         color: Theme.textVariant
     }
+
+    // The git branch, how far it is from its remote, and changes in this folder
+    Row {
+        id: gitRow
+        visible: root.inRepo
+        anchors.left: label.right
+        anchors.leftMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 6
+        Rectangle { width: 1; height: 14; color: Theme.outline; opacity: 0.5; anchors.verticalCenter: parent.verticalCenter }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: Icons.branch
+            font.family: Theme.iconFont
+            font.pixelSize: 14
+            color: Theme.secondary
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, 180)
+            elide: Text.ElideMiddle
+            text: root.git ? root.git.branch : ""
+            font.family: Theme.font
+            font.pixelSize: Theme.textSm
+            color: Theme.textColor
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: text.length > 0
+            text: !root.git ? "" : (root.git.ahead ? "↑" + root.git.ahead : "") + (root.git.ahead && root.git.behind ? " " : "")
+                                   + (root.git.behind ? "↓" + root.git.behind : "")
+            font.family: Theme.font
+            font.pixelSize: Theme.textSm
+            color: Theme.textVariant
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.git !== null && root.git.changes > 0
+            text: root.git ? "·  " + root.git.changes + (root.git.changes === 1 ? " change" : " changes") : ""
+            font.family: Theme.font
+            font.pixelSize: Theme.textSm
+            color: Theme.yellow
+        }
+    }
+    MouseArea {
+        id: gitMouse
+        anchors.fill: gitRow
+        enabled: root.inRepo
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+    }
+    ToolTip.visible: gitMouse.containsMouse && inRepo
+    ToolTip.delay: 500
+    ToolTip.text: !inRepo ? "" : [git.detached ? "Git: at commit " + git.branch + ", not on a branch" : "Git branch " + git.branch,
+                                  git.ahead ? git.ahead + (git.ahead === 1 ? " commit" : " commits") + " to push" : "",
+                                  git.behind ? git.behind + (git.behind === 1 ? " commit" : " commits") + " to pull" : "",
+                                  git.changes ? git.changes + " changed in this folder and below" : "Nothing changed here"].filter(x => x).join("\n")
 }

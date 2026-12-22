@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
+#include <QMatrix4x4>
 #include <QMimeDatabase>
 #include <QStorageInfo>
 #include <QJsonArray>
@@ -359,6 +360,32 @@ QString bitDepth(const QJsonObject &st)
     return bits > 0 ? QStringLiteral("%1-bit").arg(bits) : QString();
 }
 
+// Some screen recorders label their video's colours as RGB although it is stored as YUV.
+// Qt Multimedia believes the label and converts with the wrong matrix, without stretching
+// 16-235 to 0-255, which looks washed out. mpv ignores the label. This gives the matrix that
+// turns Qt's result into the right one, or an invalid variant when nothing is wrong.
+QVariant mislabelledColour(const QJsonObject &st)
+{
+    if (st.value(QStringLiteral("color_space")).toString() != QLatin1String("gbr"))
+        return {};
+    // Only formats Qt draws as they are: it drops the label from those it converts first.
+    static const QStringList direct{"yuv420p", "nv12", "yuv422p", "yuv420p10le", "p010le"};
+    if (!direct.contains(st.value(QStringLiteral("pix_fmt")).toString()))
+        return {};
+    const bool full = st.value(QStringLiteral("color_range")).toString() == QLatin1String("pc");
+    const bool hd = st.value(QStringLiteral("width")).toInt() >= 1280 || st.value(QStringLiteral("height")).toInt() > 576;
+    // right matrix x inverse of Qt's, for BT.709 (HD) and BT.601 (SD)
+    if (hd)
+        return full ? QMatrix4x4(1.08640f, -0.07236f, -0.01405f, 0, 0.09651f, 0.84514f, 0.05835f, 0,
+                                 -0.01411f, -0.02770f, 1.04180f, 0, 0, 0, 0, 1)
+                    : QMatrix4x4(1.24452f, -0.06711f, -0.01303f, -0.07306f, 0.11763f, 0.97736f, 0.06939f, -0.07306f,
+                                 -0.00829f, -0.01627f, 1.18894f, -0.07306f, 0, 0, 0, 1);
+    if (full)
+        return {}; // the same matrix
+    return QMatrix4x4(1.14616f, 0.01526f, 0.00296f, -0.07306f, 0.00772f, 1.15377f, 0.00290f, -0.07306f,
+                      0.00777f, 0.01526f, 1.14135f, -0.07306f, 0, 0, 0, 1);
+}
+
 // Runs ffprobe (if installed) and turns its JSON into display sections.
 QVariantMap probeMedia(const QString &path)
 {
@@ -406,6 +433,8 @@ QVariantMap probeMedia(const QString &path)
         if (type == QLatin1String("video")) {
             if (++videoCount > 1)
                 continue; // describe the main video track only
+            if (const QVariant fix = mislabelledColour(st); fix.isValid())
+                out["colorFix"] = fix;
             videoRows.append(QVariant(QVariantList{"Codec", codecName(st)}));
             const int w = st.value(QStringLiteral("width")).toInt(), h = st.value(QStringLiteral("height")).toInt();
             if (w > 0 && h > 0)
@@ -518,6 +547,7 @@ QVariantMap probeMedia(const QString &path)
     if (!audioRows.isEmpty()) sections << QVariantMap{{"title", "Audio"}, {"rows", audioRows}};
     out["sections"] = sections;
     out["isVideo"] = videoCount > 0;
+    out["durationMs"] = duration * 1000;
     return out;
 }
 

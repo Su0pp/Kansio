@@ -327,6 +327,11 @@ QString FsHelper::fileName(const QString &path) const
 
 static QHash<QString, QString> s_volumeNames;
 
+bool FsHelper::hasProgram(const QString &name) const
+{
+    return !QStandardPaths::findExecutable(name).isEmpty();
+}
+
 bool FsHelper::isSlowFs(const QString &path)
 {
     // /proc/mounts, re-read at most every two seconds; longest mount point wins.

@@ -73,6 +73,8 @@ set(KANSIO_QML
     ServerQuestionDialog.qml
     BusyDots.qml
     CommandPalette.qml
+    MediaView.qml
+    ActionDialog.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)
@@ -87,12 +89,14 @@ qt_add_qml_module(kansio
     URI Kansio
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
-    RESOURCES data/icons/png/256x256/kansio.png
+    RESOURCES data/icons/png/256x256/kansio.png shaders/colorfix.frag.qsb
     SOURCES
         src/filemodel.h src/filemodel.cpp
         src/fshelper.h src/fshelper.cpp
         src/fileops.h src/fileops.cpp
         src/apps.h src/apps.cpp
+        src/actions.h src/actions.cpp
+        src/git.h src/git.cpp
         src/drives.h src/drives.cpp src/drives_gio.cpp
         src/fileinfo.h src/fileinfo.cpp
         src/checksum.h src/checksum.cpp

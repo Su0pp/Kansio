@@ -138,6 +138,10 @@ ApplicationWindow {
     // Takes effect at the next start (main.cpp reads it before any window exists).
     property bool softwareRendering: boolSetting("view/softwareRendering", false)
     onSoftwareRenderingChanged: Fs.setSetting("view/softwareRendering", softwareRendering)
+    property bool autoplay: boolSetting("media/autoplay", true)
+    onAutoplayChanged: Fs.setSetting("media/autoplay", autoplay)
+    property bool gitStatus: boolSetting("view/git", true)
+    onGitStatusChanged: Fs.setSetting("view/git", gitStatus)
     property bool recentFiles: boolSetting("view/recent", true)
     onRecentFilesChanged: {
         Fs.setSetting("view/recent", recentFiles)
@@ -662,6 +666,30 @@ ApplicationWindow {
         confirmDialog.icon = Icons.history
     }
 
+    // ------------------------------------------------------------ custom actions
+
+    function runAction(a, paths, folder) {
+        const go = () => Actions.run(a, paths, folder)
+        if (!a.confirm) { go(); return }
+        confirmDialog.ask("Run “" + a.name + "”?",
+                          "On " + (paths.length === 1 ? "“" + Fs.fileName(paths[0]) + "”" : paths.length + " items") + ".", "Run", go)
+        confirmDialog.icon = Icons[a.icon] || Icons.flash
+    }
+    // Menu entries for the actions that fit; the ones past the third open as a menu of their own.
+    function actionEntries(paths, folder, x, y) {
+        if (pickerMode) return []
+        const all = Actions.forPaths(paths).map(a => ({ label: a.name, icon: Icons[a.icon] || Icons.flash,
+                                                        action: () => runAction(a, paths, folder) }))
+        if (!all.length) return []
+        const shown = all.length <= 4 ? all : all.slice(0, 3).concat([
+            { label: "More actions…", icon: Icons.flash, action: () => contextMenu.openAt(x, y, all.slice(3)) }])
+        return [...shown, { separator: true }]
+    }
+    Connections {
+        target: Actions
+        function onMessage(text, isError) { snackbar.show(text, false, isError) }
+    }
+
     function openContextMenu(index, x, y) {
         const p = Qt.point(x, y)
         if (fileModel.isTrash) {
@@ -705,6 +733,7 @@ ApplicationWindow {
                 { label: "Paste", icon: Icons.paste, shortcut: "Ctrl+V", enabled: FileOps.canPaste,
                   action: () => pasteInto(fileModel.path) },
                 { separator: true },
+                ...actionEntries([fileModel.path], fileModel.path, p.x, p.y),
                 { label: "Open in terminal", icon: Icons.terminal, action: () => FileOps.openTerminal(fileModel.path) },
                 { label: Fs.isBookmarked(fileModel.path) ? "Remove bookmark" : "Bookmark this folder",
                   icon: Icons.bookmark, shortcut: "Ctrl+D", action: () => toggleBookmark(fileModel.path) },
@@ -784,6 +813,7 @@ ApplicationWindow {
             { label: "Permissions…", icon: Icons.locked, enabled: !fileModel.isTrash,
               action: () => permissionsDialog.show(paths) },
             { separator: true },
+            ...actionEntries(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path, p.x, p.y),
             ...(fileModel.isRecent ? [{ label: "Remove from Recent", icon: Icons.close,
                                         action: () => Fs.removeRecent(paths) }] : []),
             { label: "Move to Trash", icon: Icons.trash, shortcut: "Delete", action: trashSelection },
@@ -975,6 +1005,14 @@ ApplicationWindow {
             add("deleteForever", "Delete permanently", Icons.deleteForever, deleteSelection, { shortcut: "Shift+Del", keywords: "remove" })
             add("clearSelection", "Clear selection", Icons.close, () => fileModel.clearSelection(), { shortcut: "Esc" })
         }
+
+        // The user's own actions, for the selection or else this folder
+        if (!pickerMode && !trash && (n || !fileModel.isGathered)) {
+            const on = n ? sel : [fileModel.path]
+            for (const a of Actions.forPaths(on))
+                add("action:" + a.id, a.name, Icons[a.icon] || Icons.flash, () => runAction(a, on, here), { keywords: "custom action command" })
+        }
+        if (!pickerMode) add("newAction", "New custom action…", Icons.flash, () => actionDialog.show(), { keywords: "command script menu" })
 
         // This folder
         if (!trash && !fileModel.isGathered) {
@@ -1410,6 +1448,7 @@ ApplicationWindow {
                         viewFor: win.viewFor
                         thumbnails: win.thumbnails
                         showHidden: win.showHidden
+                        gitStatus: win.gitStatus
                         filter: current && !win.deepSearch ? search.text : ""
                         holdFocus: pathBar.editing || search.open || pickerBar.nameFocused
                         pickMode: win.pickerMode
@@ -1501,6 +1540,7 @@ ApplicationWindow {
             anchors.bottom: pickerBar.visible ? pickerBar.top : parent.bottom
             anchors.margins: 14
             model: fileModel
+            git: win.currentTab && win.currentTab.activePane ? win.currentTab.activePane.git : null
         }
 
         JobsPanel {
@@ -1531,6 +1571,7 @@ ApplicationWindow {
 
     QuickLook {
         id: quickLook
+        autoplay: win.autoplay
         onStep: (dx, dy) => win.quickLookStep(dx, dy)
         onOpenRequested: win.fileModel.activateSelection()
         onOpenWithRequested: (p) => openWithDialog.show([p])
@@ -1558,7 +1599,12 @@ ApplicationWindow {
     SettingsDialog {
         id: settingsDialog
         app: win
+        onEditAction: (a) => actionDialog.show(a)
         onClosed: if (win.currentView) win.currentView.forceActiveFocus()
+    }
+    ActionDialog {
+        id: actionDialog
+        onClosed: if (!settingsDialog.opened) win.focusView()
     }
     CompressDialog {
         id: compressDialog

@@ -153,6 +153,7 @@ ListView {
         Behavior on opacity { NumberAnimation { duration: Theme.durEffects } }
     }
     property bool thumbnails: true
+    property GitStatus git: null
     // Window coordinates; index -1 = empty space.
     signal contextMenuRequested(int index, real x, real y)
     signal renameError(string message)
@@ -486,6 +487,7 @@ ListView {
         required property string originalPath
         required property string location
 
+        readonly property string gitState: view.git && view.git.inRepo && view.git.revision ? view.git.stateOf(filePath) : ""
         readonly property string kind: Icons.kindOf(isDir, special, suffix, isExec, name)
         readonly property bool isCurrent: view.keyboardNav && view.activeFocus && view.currentIndex === index
         // Entry animation. Uses a transform, so the view keeps full control of x/y.
@@ -566,7 +568,7 @@ ListView {
                 Text {
                     anchors.left: g.right
                     anchors.leftMargin: 12
-                    anchors.right: parent.right
+                    anchors.right: gitMark.left
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     text: row.name
@@ -576,6 +578,21 @@ ListView {
                     font.weight: row.selected ? Font.Medium : Font.Normal
                     color: row.selected ? Theme.primaryContainerText : Theme.textColor
                     opacity: (row.renaming ? 0 : row.isCut ? 0.45 : row.isHidden ? 0.6 : 1) * row.dragFade
+                }
+                Text {
+                    id: gitMark
+                    anchors.right: parent.right
+                    anchors.rightMargin: visible ? 8 : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: row.gitState.length > 0 && !row.renaming
+                    width: visible ? 14 : 0
+                    horizontalAlignment: Text.AlignHCenter
+                    // Folders: something inside changed
+                    text: row.isDir && row.gitState !== "untracked" && row.gitState !== "conflict" ? "●" : Icons.gitLetter(row.gitState)
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textSm
+                    font.weight: Font.Bold
+                    color: Icons.gitColor(row.gitState)
                 }
                 Loader {
                     z: 5

@@ -9,8 +9,10 @@ Popup {
 
     // Main window: the settings live there as properties.
     required property var app
+    // An action to edit, or null for a new one
+    signal editAction(var action)
 
-    function show() { open(); body.forceActiveFocus(); flick.contentY = 0 }
+    function show() { Actions.reload(); open(); body.forceActiveFocus(); flick.contentY = 0 }
 
     parent: Overlay.overlay
     anchors.centerIn: parent
@@ -176,6 +178,7 @@ Popup {
         id: seg
         property var options: []   // [{ id, label }]
         property var value
+        property color restColor: Theme.surfaceContainerHigh
         signal picked(var id)
         spacing: 2
         Repeater {
@@ -188,7 +191,7 @@ Popup {
                 height: 36
                 radius: on ? 18 : 8
                 Behavior on radius { NumberAnimation { duration: Theme.durFastSpatial } }
-                color: on ? Theme.secondaryContainer : segMouse.containsMouse ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+                color: on ? Theme.secondaryContainer : segMouse.containsMouse ? Theme.surfaceContainerHighest : seg.restColor
                 Behavior on width { NumberAnimation { duration: Theme.durFastSpatial; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.curveFastSpatial } }
                 Row {
                     anchors.centerIn: parent
@@ -352,6 +355,14 @@ Popup {
                     Switch_ { checked: root.app.showHidden; onToggled: root.app.showHidden = !checked }
                 }
                 Row_ {
+                    icon: Icons.branch
+                    title: "Git status"
+                    subtitle: Fs.hasProgram("git") ? "In folders kept in git: the branch at the bottom, and marks on files that changed"
+                                                    : "Needs git, which isn't installed"
+                    onClicked: root.app.gitStatus = !root.app.gitStatus
+                    Switch_ { checked: root.app.gitStatus; onToggled: root.app.gitStatus = !checked }
+                }
+                Row_ {
                     icon: Icons.search
                     title: "Search in"
                     subtitle: "Where a new search (Ctrl+F) starts"
@@ -380,6 +391,61 @@ Popup {
                             onClicked: root.app.sortAscending = !root.app.sortAscending
                         }
                     }
+                }
+
+                SectionLabel { text: "Quick Look" }
+                Row_ {
+                    first: true
+                    last: true
+                    icon: Icons.play
+                    title: "Play right away"
+                    subtitle: "Start videos and songs when Quick Look opens on them. Off: press K or the play button"
+                    onClicked: root.app.autoplay = !root.app.autoplay
+                    Switch_ { checked: root.app.autoplay; onToggled: root.app.autoplay = !checked }
+                }
+
+                SectionLabel { text: "Custom actions" }
+                Repeater {
+                    model: Actions.list
+                    delegate: Row_ {
+                        id: actionRow
+                        required property var modelData
+                        required property int index
+                        first: index === 0
+                        icon: Icons[modelData.icon] || Icons.flash
+                        title: modelData.name
+                        subtitle: modelData.command
+                        onClicked: root.editAction(modelData)
+                        Row {
+                            IconButton {
+                                visible: actionRow.index > 0
+                                size: 36; iconSize: 18
+                                icon: Icons.up
+                                tip: "Move up"
+                                onClicked: Actions.moveUp(actionRow.modelData.id)
+                            }
+                            IconButton {
+                                size: 36; iconSize: 18
+                                icon: Icons.pencil
+                                tip: "Edit"
+                                onClicked: root.editAction(actionRow.modelData)
+                            }
+                            IconButton {
+                                size: 36; iconSize: 18
+                                icon: Icons.trash
+                                tip: "Remove"
+                                onClicked: Actions.remove(actionRow.modelData.id)
+                            }
+                        }
+                    }
+                }
+                Row_ {
+                    first: Actions.list.length === 0
+                    last: true
+                    icon: Icons.plus
+                    title: "Add an action"
+                    subtitle: "Your own commands in the right-click menu and the command palette (Ctrl+K)"
+                    onClicked: root.editAction(null)
                 }
 
                 SectionLabel { text: "Other apps" }

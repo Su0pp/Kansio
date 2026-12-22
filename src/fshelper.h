@@ -96,6 +96,10 @@ public:
     // Pages that aren't a folder on disk.
     static bool isVirtualPath(const QString &p) { return isTrashPath(p) || isRecentPath(p); }
 
+    // On a phone or a network share, where reading is slow
+    Q_INVOKABLE bool isSlow(const QString &path) const { return isSlowFs(path); }
+    Q_INVOKABLE bool hasProgram(const QString &name) const;
+
     // Recent files (shared with GTK apps)
     Q_INVOKABLE void removeRecent(const QStringList &paths);
     Q_INVOKABLE void renameRecent(const QString &from, const QString &to);

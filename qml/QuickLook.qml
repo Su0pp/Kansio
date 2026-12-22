@@ -4,7 +4,8 @@ import QtQuick.Window
 import Kansio
 
 // Space: a large preview of the selected file. Arrow keys step through the
-// folder, Enter opens, Space/Esc closes.
+// folder, Enter opens, Space/Esc closes. Video and audio play (MediaView.qml): K pauses,
+// J / L or Shift+arrows jump, M mutes.
 Popup {
     id: root
 
@@ -66,6 +67,22 @@ Popup {
         return out
     }
 
+    // ---------------- playing video and audio
+    property bool autoplay: true
+    // Set once the details of `path` are in, so stepping from song to song keeps the player.
+    property string mediaPath: ""
+    readonly property bool mediaActive: mediaLoader.status === Loader.Ready && mediaPath !== ""
+    readonly property var media: mediaLoader.item
+    function playable(m) {
+        return (m.startsWith("video/") || m.startsWith("audio/"))
+            && !/midi|mpegurl|scpls|x-ms-asx|x-pn-realaudio-plugin/.test(m)
+    }
+    onInfoChanged: if (info.path === path) mediaPath = !info.isDir && playable(info.mime || "") ? path : ""
+    onPathChanged: if (media) media.stop()
+    // Quiet at once, not after the closing animation.
+    onAboutToHide: if (media) media.stop()
+    onClosed: mediaPath = ""
+
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: parent.width * 0.86
@@ -105,6 +122,25 @@ Popup {
         id: keys
         focus: true
         Keys.onPressed: (e) => {
+            if (root.mediaActive && !(e.modifiers & (Qt.ControlModifier | Qt.AltModifier))) {
+                const shift = e.modifiers & Qt.ShiftModifier
+                e.accepted = true
+                switch (e.key) {
+                case Qt.Key_K:
+                case Qt.Key_P:
+                case Qt.Key_MediaTogglePlayPause:
+                case Qt.Key_MediaPlay:
+                case Qt.Key_MediaPause: if (!e.isAutoRepeat) root.media.toggle(); return
+                case Qt.Key_J: root.media.seekBy(-10000); return
+                case Qt.Key_L: root.media.seekBy(10000); return
+                case Qt.Key_M: if (!e.isAutoRepeat) root.media.toggleMute(); return
+                case Qt.Key_Left: if (shift) { root.media.seekBy(-5000); return } break
+                case Qt.Key_Right: if (shift) { root.media.seekBy(5000); return } break
+                case Qt.Key_Up: if (shift) { root.media.setVolume(root.media.volume + 0.05); return } break
+                case Qt.Key_Down: if (shift) { root.media.setVolume(root.media.volume - 0.05); return } break
+                }
+                e.accepted = false
+            }
             switch (e.key) {
             case Qt.Key_Space:
             case Qt.Key_Escape: root.close(); break
@@ -329,15 +365,19 @@ Popup {
             // Everything else: the biggest thumbnail (video frame, album art, PDF page...)
             // or the file-type icon, next to its media details.
             Item {
+                id: stillView
                 anchors.fill: parent
-                visible: !root.isImage && !root.isText && !root.isArchive
+                // Above the player's controls, and out of the way of a playing video
+                anchors.bottomMargin: root.mediaActive ? root.media.barHeight + 12 : 0
+                visible: !root.isImage && !root.isText && !root.isArchive && !(root.mediaActive && root.media.showsVideo)
+                readonly property bool sideDetails: root.hasMedia && !(root.mediaActive && (root.info.mime || "").startsWith("video/"))
 
                 FileGlyph {
                     id: bigThumb
                     anchors.verticalCenter: parent.verticalCenter
-                    x: root.hasMedia ? (parent.width - mediaCol.width - 24 - width) / 2
+                    x: stillView.sideDetails ? (parent.width - mediaCol.width - 24 - width) / 2
                                      : (parent.width - width) / 2
-                    size: Math.min(parent.height, (root.hasMedia ? parent.width - mediaCol.width - 24 : parent.width), 1024)
+                    size: Math.min(parent.height, (stillView.sideDetails ? parent.width - mediaCol.width - 24 : parent.width), 1024)
                     kind: root.kind
                     filePath: root.info.isDir ? "" : root.path
                     modified: root.info.modified || 0
@@ -353,7 +393,7 @@ Popup {
                     contentHeight: mediaCol.implicitHeight
                     boundsBehavior: Flickable.StopAtBounds
                     clip: true
-                    visible: root.hasMedia
+                    visible: stillView.sideDetails
                     Column {
                         id: mediaCol
                         width: 320
@@ -412,6 +452,21 @@ Popup {
                             }
                         }
                     }
+                }
+            }
+
+            Loader {
+                id: mediaLoader
+                anchors.fill: parent
+                active: root.visible && root.mediaPath !== ""
+                source: active ? "MediaView.qml" : ""
+                onLoaded: {
+                    item.autoplay = Qt.binding(() => root.autoplay && !Fs.isSlow(root.mediaPath))
+                    item.audioOnly = Qt.binding(() => (root.info.mime || "").startsWith("audio/")
+                                                      || (!!root.info.media && root.info.media.isVideo === false))
+                    item.knownDuration = Qt.binding(() => root.info.media ? root.info.media.durationMs || 0 : 0)
+                    item.colorFix = Qt.binding(() => root.info.media ? root.info.media.colorFix : undefined)
+                    item.path = Qt.binding(() => root.mediaPath)
                 }
             }
         }

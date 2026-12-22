@@ -163,6 +163,7 @@ GridView {
     }
     property int iconSize: 64
     property bool thumbnails: true
+    property GitStatus git: null
     // Window coordinates; index -1 = empty space.
     signal contextMenuRequested(int index, real x, real y)
     signal renameError(string message)
@@ -395,6 +396,7 @@ GridView {
             }
         }
 
+        readonly property string gitState: view.git && view.git.inRepo && view.git.revision ? view.git.stateOf(filePath) : ""
         readonly property string kind: Icons.kindOf(isDir, special, suffix, isExec, name)
         readonly property bool isCurrent: view.keyboardNav && view.activeFocus && view.currentIndex === index
 
@@ -467,6 +469,7 @@ GridView {
             modified: cell.modified
             thumbnail: view.thumbnails
             isLink: cell.isLink
+            gitState: cell.gitState
             selected: cell.selected
             opacity: (cell.isCut ? 0.4 : cell.isHidden ? 0.55 : 1) * cell.dragFade
             scale: cell.dropTarget ? 1.14 : mouse.pressed ? 0.9 : mouse.containsMouse ? 1.06 : 1

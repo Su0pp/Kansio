@@ -1564,15 +1564,23 @@ void JobListModel::reveal(qint64 now, qint64 after)
 
 // ============================================================== FileOps
 
+static QPointer<FileOps> s_fileOps;
+
+FileOps *FileOps::instance()
+{
+    return s_fileOps;
+}
+
 FileOps::FileOps(QObject *parent)
     : QObject(parent)
 {
+    s_fileOps = this;
     m_clock.start();
     // Quick jobs finish before this fires, so they never flash a progress card.
     m_revealTimer.setInterval(100);
     connect(&m_revealTimer, &QTimer::timeout, this, [this] {
         m_jobs.reveal(m_clock.elapsed(), 350);
-        if (m_running.isEmpty())
+        if (m_running.isEmpty() && m_outside.isEmpty())
             m_revealTimer.stop();
     });
 
@@ -1953,6 +1961,34 @@ void FileOps::cancel(int jobId)
 {
     if (FileJob *j = m_running.value(jobId))
         j->cancel();
+    else if (m_outside.contains(jobId))
+        emit cancelRequested(jobId);
+}
+
+int FileOps::beginOutsideJob(const QString &label)
+{
+    JobListModel::Row row;
+    row.id = m_nextId++;
+    row.kind = QStringLiteral("action");
+    row.label = label;
+    row.progress = -1;
+    row.started = m_clock.elapsed();
+    m_outside.insert(row.id);
+    m_jobs.add(row);
+    m_revealTimer.start();
+    return row.id;
+}
+
+void FileOps::updateOutsideJob(int id, const QString &detail, double progress)
+{
+    if (m_outside.contains(id))
+        m_jobs.update(id, detail, progress);
+}
+
+void FileOps::endOutsideJob(int id)
+{
+    if (m_outside.remove(id))
+        m_jobs.remove(id);
 }
 
 void FileOps::resolveConflict(int jobId, int action, bool applyAll)

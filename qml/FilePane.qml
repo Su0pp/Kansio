@@ -26,6 +26,7 @@ Item {
     readonly property bool sortAscending: folderView.sortAscending
     property bool thumbnails: true
     property bool showHidden: false
+    property bool gitStatus: false
     property string filter: ""
     // File picker (see FileModel)
     property bool pickMode: false
@@ -35,6 +36,7 @@ Item {
     property bool holdFocus: false
 
     readonly property alias model: folderModel
+    readonly property alias git: gitInfo
     readonly property Item view: viewLoader.item
 
     signal keyFallback(var event)
@@ -76,6 +78,17 @@ Item {
             setCutPaths(FileOps.cutPaths)
             navigate(root.initialPath)
         }
+    }
+    GitStatus {
+        id: gitInfo
+        model: folderModel
+        path: folderModel.path
+        active: root.gitStatus && root.shown && !folderModel.isGathered && !folderModel.isTrash && !root.pickMode
+    }
+    // Files may have been edited in another window meanwhile.
+    Connections {
+        target: Qt.application
+        function onStateChanged() { if (Qt.application.state === Qt.ApplicationActive) gitInfo.refresh() }
     }
     Connections {
         target: FileOps
@@ -205,6 +218,7 @@ Item {
             fm: folderModel
             iconSize: root.iconSize
             thumbnails: root.thumbnails
+            git: gitInfo
             onZoomRequested: (st) => root.zoomRequested(st)
             onKeyFallback: (e) => root.keyFallback(e)
             onBackgroundClicked: folderModel.clearSelection()
@@ -220,6 +234,7 @@ Item {
             fm: folderModel
             onSortPicked: (k, a) => root.sortEdited(k, a)
             thumbnails: root.thumbnails
+            git: gitInfo
             onZoomRequested: (st) => root.zoomRequested(st)
             onKeyFallback: (e) => root.keyFallback(e)
             onBackgroundClicked: folderModel.clearSelection()

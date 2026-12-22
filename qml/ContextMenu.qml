@@ -18,8 +18,12 @@ Popup {
         let h = topPadding + bottomPadding
         for (const it of list) h += it.separator ? 9 : 40
         const host = parent
+        fullHeight = h
+        h = Math.min(h, host.height - 16)
+        flick.contentY = 0
         x = Math.max(8, Math.min(px, host.width - w - 8))
-        y = py + h > host.height - 8 ? Math.max(8, py - h) : py
+        // Below the pointer, above it, or where it fits when it's too tall for either.
+        y = py + h <= host.height - 8 ? py : py - h >= 8 ? py - h : host.height - h - 8
         transformOrigin = y < py ? Popup.BottomLeft : Popup.TopLeft
         open()
     }
@@ -41,6 +45,15 @@ Popup {
         close()
     }
 
+    onCurrentChanged: {
+        if (current < 0) return
+        let top = 0
+        for (let i = 0; i < current; ++i) top += items[i].separator ? 9 : 40
+        if (top < flick.contentY) flick.contentY = top
+        else if (top + 40 > flick.contentY + flick.height) flick.contentY = top + 40 - flick.height
+    }
+
+    property real fullHeight: 0
     property var pending: null
     onClosed: {
         const a = pending
@@ -50,6 +63,7 @@ Popup {
 
     parent: Overlay.overlay
     width: 248
+    height: Math.min(fullHeight, parent ? parent.height - 16 : fullHeight)
     padding: 6
     modal: false
     focus: true
@@ -77,15 +91,24 @@ Popup {
         NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 }
     }
 
-    contentItem: Column {
-        id: col
+    // Scrolls when the window is too low for all of it.
+    contentItem: Flickable {
+        id: flick
         focus: true
+        clip: contentHeight > height
+        contentHeight: col.height
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+        ScrollBar.vertical: ScrollBarM3 { visible: flick.interactive }
 
         Keys.onUpPressed: root.step(-1)
         Keys.onDownPressed: root.step(1)
         Keys.onReturnPressed: root.trigger(root.current)
         Keys.onEnterPressed: root.trigger(root.current)
 
+        Column {
+        id: col
+        width: flick.width
         Repeater {
             model: root.items
             delegate: Item {
@@ -165,6 +188,7 @@ Popup {
                     onClicked: root.trigger(entry.index)
                 }
             }
+        }
         }
     }
 }

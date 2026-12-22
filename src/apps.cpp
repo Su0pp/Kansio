@@ -132,6 +132,11 @@ QStringList terminalPrefix()
 
 } // namespace
 
+QStringList Apps::terminalCommand()
+{
+    return terminalPrefix();
+}
+
 // The QML singleton when there is one (the first Apps made), else a private one.
 static QPointer<Apps> s_instance;
 

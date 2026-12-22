@@ -36,6 +36,8 @@ public:
     // ask again even when a default is set. Returns the files no app could take.
     QStringList openWithDefaults(const QStringList &paths);
     static Apps *instance();
+    // The terminal's command and what goes before a program to run in it; {} if none is found.
+    static QStringList terminalCommand();
 
 signals:
     void message(const QString &text, bool isError);

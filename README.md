@@ -50,6 +50,18 @@
   7z, including hidden file names, goes through 7-Zip. Archives that try to write outside their
   folder are contained
 
+### Custom actions
+- Your own commands in the right-click menu and the command palette, for the kinds of files you
+  choose. They run in the background with progress and cancel, as an app, or in a terminal. See
+  [Custom actions](#custom-actions-1)
+
+### Git
+- In folders kept in git: the branch, commits to push and pull, and the number of changes in the
+  status pill, and marks on changed, new, renamed and conflicting files. Folders show whether
+  something inside changed
+- Read only, and nothing a repository's own settings name (filters, fsmonitor) is run by looking
+  into it. Left out on phones and network shares; can be turned off in Settings
+
 ### Previews
 - Thumbnails shared with other file managers through the freedesktop.org thumbnail cache
 - Built in: images, album art (mp3, flac, opus, ogg, m4a, wav, aiff), LibreOffice and MS Office
@@ -64,6 +76,7 @@
 - Archive contents in the details pane, and as a foldable tree in Quick Look
 - Quick Look (Space): a large preview you can step through with the arrow keys; Markdown is shown
   formatted, with its local images (nothing is loaded from the internet)
+- Video and audio play in Quick Look, with seeking and volume; starting on its own can be turned off
 
 ### Search
 - Instant filtering of the current folder
@@ -138,6 +151,8 @@ Both are set in `qml/Theme.qml`.
 | `qt6-svg` | SVG images and icons |
 | `7zip` | Creating and opening password-protected 7z archives |
 | `squashfs-tools` | AppImage icons |
+| `qt6-multimedia`, `qt6-multimedia-ffmpeg` | Playing video and audio in Quick Look |
+| `git` | Git status |
 | `xdg-desktop-portal` | Using Kansio as the system file picker |
 
 ## Installing
@@ -213,6 +228,8 @@ Try the picker without the portal: `kansio --pick open|save|folder [--multiple] 
 |---|---|
 | Enter / double-click | Open |
 | Space | Quick Look |
+| K / J / L / M in Quick Look | Play or pause / back 10 s / forward 10 s / mute |
+| Shift+arrows in Quick Look | Left/right: 5 s back or forward, up/down: volume |
 | Backspace, Alt+↑ | Parent folder |
 | Alt+← / Alt+→ | Back / forward |
 | Alt+Home | Home |
@@ -248,9 +265,31 @@ copy, Shift to move, or Ctrl+Shift to create links.
 ### Settings
 
 Settings (Ctrl+, or the gear button) covers colours, layout, icon size, thumbnails, hidden files,
-sort order, the default search scope, the sidebar and details pane, reopening tabs, and drawing
+sort order, the default search scope, git status, custom actions, the sidebar and details pane, reopening tabs, and drawing
 without the GPU (uses much less memory, slightly less smooth). Everything is stored in
 `~/.config/kansio/kansio.conf`.
+
+### Custom actions
+
+Add them in *Settings → Custom actions*, or with "New custom action…" in the command palette. The
+command is run by `sh`, with these filled in:
+
+| | |
+|---|---|
+| `{file}` | The file with its folder |
+| `{name}`, `{stem}`, `{ext}` | `song.mp3`, `song`, `mp3` |
+| `{folder}` | The folder the file is in (or the one you're in, if the command names no file) |
+| `{files}` | All selected files at once |
+
+With `{file}`, `{name}`, `{stem}` or `{ext}` the command runs once for each selected file, otherwise
+once. No quotes are needed around them: spaces and special characters in file names are safe either
+way. For example, to convert music to Opus:
+
+```sh
+ffmpeg -n -i {file} -map 0:a -c:a libopus -b:a 160k {folder}/{stem}.opus
+```
+
+Actions are kept in `~/.config/kansio/actions.json`.
 
 ### Wallpaper colours
 
@@ -292,10 +331,13 @@ The main window's class is `kansio`, file pickers are `kansio-picker`.
 | `src/fileinfo.*` | Details pane data (sizes, media info, text preview) |
 | `src/drives.*`, `src/drives_gio.cpp` | UDisks2 drives; phones and shares through GVfs |
 | `src/apps.*` | Desktop entries, default apps, launching |
+| `src/actions.*` | Custom actions |
+| `src/git.*` | Git status |
 | `src/portal.*` | xdg-desktop-portal FileChooser backend |
 | `src/colorscheme.*` | Wallpaper colours |
 | `src/fshelper.*` | Places, bookmarks, paths, settings |
 | `qml/` | The interface; `Theme.qml` holds colours, shapes, fonts and motion |
+| `shaders/` | Colour correction for video, with the compiled version next to it |
 | `data/` | Desktop entry, icon, portal and service files |
 
 ## Contributing

@@ -21,7 +21,16 @@ QtObject {
     readonly property string serverNet:   g(0xF048D)
     readonly property string lanConnect:  g(0xF0318)
     readonly property string account:     g(0xF0004)
+    readonly property string play:        g(0xF040A)
+    readonly property string pause:       g(0xF03E4)
+    readonly property string volumeHigh:  g(0xF057E)
+    readonly property string volumeLow:   g(0xF057F)
+    readonly property string volumeOff:   g(0xF0581)
     readonly property string history:     g(0xF02DA)
+    readonly property string branch:      g(0xF062C)
+    readonly property string flash:       g(0xF0241)
+    readonly property string wand:        g(0xF0068)
+    readonly property string send:        g(0xF048A)
     readonly property string sort:        g(0xF04BA)
     readonly property string sortAsc:     g(0xF04BC)
     readonly property string sortDesc:    g(0xF04BD)
@@ -66,6 +75,14 @@ QtObject {
     readonly property string folderOpen:  g(0xF0770)
     readonly property string checkOn:     g(0xF0132)
     readonly property string checkOff:    g(0xF0131)
+
+    // Git states (GitStatus.stateOf)
+    function gitLetter(s) {
+        return ({ modified: "M", staged: "M", added: "A", renamed: "R", untracked: "U", conflict: "!" })[s] || ""
+    }
+    function gitColor(s) {
+        return s === "conflict" ? Theme.red : s === "modified" ? Theme.yellow : s === "untracked" || s === "new" ? Theme.cyan : Theme.green
+    }
 
     // Places
     readonly property string home:        g(0xF10B5)

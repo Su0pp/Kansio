@@ -15,6 +15,7 @@ Item {
     property var viewFor
     property bool thumbnails: true
     property bool showHidden: false
+    property bool gitStatus: false
     property string filter: ""
     property bool holdFocus: false
     property bool pickMode: false
@@ -111,6 +112,7 @@ Item {
                 viewFor: root.viewFor
                 thumbnails: root.thumbnails
                 showHidden: root.showHidden
+                gitStatus: root.gitStatus
                 filter: active ? root.filter : ""
                 holdFocus: root.holdFocus
                 pickMode: root.pickMode

@@ -256,7 +256,15 @@ public:
     // anyFile, mine } (mode / owner / group of the first item; mixed when items differ).
     Q_INVOKABLE QVariantMap permissionsOf(const QStringList &paths) const;
 
+    // Progress cards for work done outside FileOps (custom actions). Cancelling one emits
+    // cancelRequested(); whoever started it then ends it.
+    int beginOutsideJob(const QString &label);
+    void updateOutsideJob(int id, const QString &detail, double progress);
+    void endOutsideJob(int id);
+    static FileOps *instance();
+
 signals:
+    void cancelRequested(int jobId);
     void undoChanged();
     void clipboardChanged();
     void conflict(int jobId, const QVariantMap &info);
@@ -285,6 +293,7 @@ private:
 
     JobListModel m_jobs;
     QHash<int, FileJob *> m_running;
+    QSet<int> m_outside;
     int m_nextId = 1;
     QList<UndoEntry> m_undo;
     QStringList m_clipPaths;

@@ -98,6 +98,7 @@ Column {
                         anchors.centerIn: parent
                         text: card.kind === "trash" || card.kind === "delete" ? Icons.trash
                             : card.kind === "move" ? Icons.move
+                            : card.kind === "action" ? Icons.flash
                             : Icons.copy
                         font.family: Theme.iconFont
                         font.pixelSize: 18
