@@ -297,7 +297,7 @@ Popup {
                 Row_ {
                     icon: Icons.grid
                     title: "Layout"
-                    subtitle: "Ctrl+1 / Ctrl+2"
+                    subtitle: root.app.perFolderView ? "For folders without a view of their own" : "Ctrl+1 / Ctrl+2"
                     Segmented {
                         options: [{ id: "grid", label: "Grid" }, { id: "list", label: "List" }]
                         value: root.app.viewMode
@@ -315,16 +315,23 @@ Popup {
                             icon: Icons.minus
                             tip: "Smaller (Ctrl+-)"
                             enabled: root.app.iconSize > root.app.iconSizes[0]
-                            onClicked: root.app.zoom(-1)
+                            onClicked: root.app.iconSize = root.app.steppedSize(root.app.iconSize, -1)
                         }
                         IconButton {
                             size: 36; iconSize: 18
                             icon: Icons.plus
                             tip: "Bigger (Ctrl+=)"
                             enabled: root.app.iconSize < root.app.iconSizes[root.app.iconSizes.length - 1]
-                            onClicked: root.app.zoom(1)
+                            onClicked: root.app.iconSize = root.app.steppedSize(root.app.iconSize, 1)
                         }
                     }
+                }
+                Row_ {
+                    icon: Icons.bookmark
+                    title: "Remember each folder's view"
+                    subtitle: "Layout, icon size and sorting you change in a folder stay with that folder"
+                    onClicked: root.app.perFolderView = !root.app.perFolderView
+                    Switch_ { checked: root.app.perFolderView; onToggled: root.app.perFolderView = !checked }
                 }
                 Row_ {
                     last: true
@@ -373,6 +380,30 @@ Popup {
                             onClicked: root.app.sortAscending = !root.app.sortAscending
                         }
                     }
+                }
+
+                SectionLabel { text: "Other apps" }
+                Row_ {
+                    first: true
+                    icon: Icons.folderOpen
+                    title: "“Show in folder” opens Kansio"
+                    subtitle: "When a browser, chat app or anything else asks to show a file in its folder"
+                    property bool on: false
+                    function set(v) {
+                        if (Fs.setShowsInFolder(v)) on = v
+                    }
+                    Component.onCompleted: on = Fs.showsInFolder()
+                    id: showRow
+                    onClicked: set(!on)
+                    Switch_ { checked: showRow.on; onToggled: showRow.set(!showRow.on) }
+                }
+                Row_ {
+                    last: true
+                    icon: Icons.history
+                    title: "Recent files"
+                    subtitle: "A page in the sidebar, sharing its list with GTK apps. Off also stops Kansio from adding to it"
+                    onClicked: root.app.recentFiles = !root.app.recentFiles
+                    Switch_ { checked: root.app.recentFiles; onToggled: root.app.recentFiles = !checked }
                 }
 
                 SectionLabel { text: "Window" }

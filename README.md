@@ -1,19 +1,31 @@
-# Kansio
+<p align="center">
+  <img src="data/icons/kansio.svg" width="96" alt="Kansio icon">
+</p>
 
-[![Build](https://github.com/Su0pp/Kansio/actions/workflows/build.yml/badge.svg)](https://github.com/Su0pp/Kansio/actions/workflows/build.yml)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+<h1 align="center">Kansio</h1>
 
-A fast, good-looking file manager for Linux, styled in Tokyo Night with Material 3 Expressive
-shapes and motion. Written in C++ with Qt 6 and QML.
+<p align="center">
+  A file manager for Linux in Tokyo Night colours, or colours taken from your wallpaper,
+  with Material&nbsp;3 Expressive shapes and motion.<br>
+  Built with C++, Qt&nbsp;6 and QML. <i>Kansio</i> is Finnish for "folder".
+</p>
 
-*Kansio* is Finnish for "folder".
+<p align="center">
+  <a href="https://github.com/Su0pp/Kansio/actions/workflows/build.yml"><img src="https://github.com/Su0pp/Kansio/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0"></a>
+</p>
 
-![Kansio](docs/main.png)
+<p align="center">
+  <img src="docs/main.png" alt="Kansio showing a folder in grid view">
+</p>
 
 ## Features
 
 ### Browsing
 - Grid and list views with zoomable icons (48–256 px), sortable list columns, natural number order
+- Each folder remembers its own layout, icon size and sorting; one command makes the current view
+  the default for all of them
+- Recent files page, sharing its list with GTK apps
 - Tabs with their own history, selection and scroll position, restored on the next start
 - Split view: two folders side by side per tab, with copy / move to the other side
 - Breadcrumb path bar you can also type into (`~` works), type-ahead to jump to a name
@@ -76,6 +88,8 @@ shapes and motion. Written in C++ with Qt 6 and QML.
 - The commands you used last come first
 
 ### Desktop integration
+- "Show in folder" in browsers, chat apps and anything else that uses `org.freedesktop.FileManager1`
+  can open Kansio with the file selected (Settings → Other apps)
 - Default apps from `mimeapps.list`, "Open with" chooser with search and "always use"
 - System file picker for other apps through xdg-desktop-portal (open, save, choose folder,
   file type filters), with the full Kansio interface. See [File picker](#file-picker)
@@ -172,12 +186,23 @@ set up to use the portal).
    systemctl --user restart xdg-desktop-portal
    ```
 4. Firefox: set `widget.use-xdg-desktop-portal.file-picker` to `1` in `about:config`.
-   GTK apps: `GTK_USE_PORTAL=1`. Qt apps: `QT_QPA_PLATFORMTHEME=xdgdesktopportal`.
+   GTK apps: `GTK_USE_PORTAL=1`.
+5. Qt apps show Qt's own dialog outside KDE and GNOME unless they are told to use the portal. On
+   Hyprland, add this to `hyprland.conf` and log in again:
+   ```ini
+   env = QT_QPA_PLATFORMTHEME,xdgdesktopportal
+   ```
+   This takes the place of `qt6ct` if you have that set there.
 
 The backend starts on demand and quits after a minute without a picker open. Picker windows use
 the app id `kansio-picker`, so you can give them their own window rules.
 
-Try it without the portal: `kansio --pick open|save|folder [--multiple] [--filename NAME]
+**"Show in folder"** is separate from the picker: turn on *Settings → Other apps → "Show in folder"
+opens Kansio*. That puts a D-Bus service file in `~/.local/share/dbus-1/services`, which goes before
+the ones other file managers install; turning it off removes it again. From a script, use
+`kansio --select FILE...`.
+
+Try the picker without the portal: `kansio --pick open|save|folder [--multiple] [--filename NAME]
 [--folder DIR] [--filter 'Images|*.png;image/*']` prints the chosen paths.
 
 ## Usage

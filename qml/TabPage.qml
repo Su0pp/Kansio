@@ -11,12 +11,10 @@ Item {
     property string initialPath2: ""
     property int initialSide: 0
     property bool current: false
-    property string viewMode: "grid"
-    property int iconSize: 64
+    // (path) => { mode, iconSize, sortKey, sortAscending }
+    property var viewFor
     property bool thumbnails: true
     property bool showHidden: false
-    property int sortKey: 0
-    property bool sortAscending: true
     property string filter: ""
     property bool holdFocus: false
     property bool pickMode: false
@@ -36,10 +34,10 @@ Item {
     signal contextMenu(int index, real x, real y)
     signal renameError(string message)
     signal dropRequested(var urls, string dest)
-    signal zoomRequested(int steps)
+    signal zoomRequested(int steps, string path)
     signal openInNewTab(string path)
     signal emptyTrashRequested
-    signal sortEdited(int key, bool ascending)
+    signal sortEdited(int key, bool ascending, string path)
     // A pane's folder, the split or the active side changed: time to save the session.
     signal layoutChanged
     signal filesPicked(var paths)
@@ -110,12 +108,9 @@ Item {
                 shown: root.current
                 active: !root.split || index === root.activeSide
                 split: root.split
-                viewMode: root.viewMode
-                iconSize: root.iconSize
+                viewFor: root.viewFor
                 thumbnails: root.thumbnails
                 showHidden: root.showHidden
-                sortKey: root.sortKey
-                sortAscending: root.sortAscending
                 filter: active ? root.filter : ""
                 holdFocus: root.holdFocus
                 pickMode: root.pickMode
@@ -127,10 +122,10 @@ Item {
                 onContextMenu: (i, x, y) => root.contextMenu(i, x, y)
                 onRenameError: (msg) => root.renameError(msg)
                 onDropRequested: (urls, dest) => root.dropRequested(urls, dest)
-                onZoomRequested: (st) => root.zoomRequested(st)
+                onZoomRequested: (st) => root.zoomRequested(st, pane.model.path)
                 onOpenInNewTab: (p) => root.openInNewTab(p)
                 onEmptyTrashRequested: root.emptyTrashRequested()
-                onSortEdited: (k, a) => root.sortEdited(k, a)
+                onSortEdited: (k, a) => root.sortEdited(k, a, pane.model.path)
                 Connections {
                     target: pane.model
                     function onPathChanged() { root.layoutChanged() }

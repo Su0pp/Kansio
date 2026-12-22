@@ -184,6 +184,7 @@ GridView {
             const np = Fs.parent(path) + (Fs.parent(path) === "/" ? "" : "/") + newName
             if (err) view.renameError(err)
             else if (fm.isSearch) fm.renamedInPlace(path, np)
+            else if (fm.isRecent) { Fs.renameRecent(path, np); fm.selectWhenReady([np], false) }
             else fm.selectWhenReady([np], false)
         }
         forceActiveFocus()

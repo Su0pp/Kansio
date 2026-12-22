@@ -11,6 +11,8 @@ ListView {
     signal backgroundClicked
     signal zoomRequested(int steps)
     signal dropRequested(var urls, string dest)
+    // A column header was clicked
+    signal sortPicked(int key, bool ascending)
     signal openInNewTab(string path)
 
     // ---- selection box (drag on empty space)
@@ -172,6 +174,7 @@ ListView {
             const np = Fs.parent(path) + (Fs.parent(path) === "/" ? "" : "/") + newName
             if (err) view.renameError(err)
             else if (fm.isSearch) fm.renamedInPlace(path, np)
+            else if (fm.isRecent) { Fs.renameRecent(path, np); fm.selectWhenReady([np], false) }
             else fm.selectWhenReady([np], false)
         }
         forceActiveFocus()
@@ -207,7 +210,7 @@ ListView {
 
     readonly property int colSize: 96
     readonly property int colDate: width > 620 ? 160 : 0
-    readonly property int colType: width > 820 ? (fm.isTrash || fm.isSearch ? 220 : 130) : 0
+    readonly property int colType: width > 820 ? (fm.isTrash || fm.isGathered ? 220 : 130) : 0
     readonly property int rowHeight: 44
 
     clip: true
@@ -321,8 +324,7 @@ ListView {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: {
-                if (hc.active) view.fm.sortAscending = !view.fm.sortAscending
-                else { view.fm.sortKey = hc.key; view.fm.sortAscending = true }
+                view.sortPicked(hc.key, hc.active ? !view.fm.sortAscending : true)
             }
         }
     }
@@ -340,8 +342,8 @@ ListView {
             anchors.fill: parent
             HeaderCell { label: "Name"; key: 0; width: parent.width - view.colSize - view.colDate - view.colType }
             HeaderCell { label: "Size"; key: 1; width: view.colSize; align: Text.AlignRight }
-            HeaderCell { label: view.fm.isTrash ? "Deleted" : "Modified"; key: 2; width: view.colDate; visible: width > 0 }
-            HeaderCell { label: view.fm.isTrash ? "Original location" : view.fm.isSearch ? "Folder" : "Type"; key: 3; width: view.colType; visible: width > 0 }
+            HeaderCell { label: view.fm.isTrash ? "Deleted" : view.fm.isRecent ? "Opened" : "Modified"; key: 2; width: view.colDate; visible: width > 0 }
+            HeaderCell { label: view.fm.isTrash ? "Original location" : view.fm.isGathered ? "Folder" : "Type"; key: 3; width: view.colType; visible: width > 0 }
         }
         Rectangle {
             anchors.bottom: parent.bottom
@@ -621,7 +623,7 @@ ListView {
                 anchors.verticalCenter: parent.verticalCenter
                 leftPadding: 12
                 text: view.fm.isTrash ? Fs.prettyPath(Fs.parent(row.originalPath))
-                    : view.fm.isSearch ? (row.location === view.fm.path ? "Here"
+                    : view.fm.isGathered ? (row.location === view.fm.path ? "Here"
                                           : row.location.startsWith(view.fm.path + "/") ? row.location.substring(view.fm.path.length + 1)
                                           : Fs.prettyPath(row.location))
                     : Icons.kindLabel(row.kind, row.suffix)

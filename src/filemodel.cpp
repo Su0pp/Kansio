@@ -1,5 +1,6 @@
 #include "filemodel.h"
 #include "fshelper.h"
+#include "recent.h"
 
 #include <QDir>
 #include <QDirIterator>
@@ -86,8 +87,39 @@ DirListing listTrash(int generation)
     return out;
 }
 
+DirListing listRecent(int generation)
+{
+    DirListing out;
+    out.path = QStringLiteral("recent:///");
+    out.generation = generation;
+    for (const Recent::Item &i : Recent::items()) {
+        if (out.entries.size() >= 300)
+            break;
+        // Nothing on phones and network shares: one that's gone away would hang the list.
+        if (FsHelper::isSlowFs(i.path))
+            continue;
+        const QFileInfo fi(i.path);
+        if (!fi.isFile())
+            continue;
+        FileEntry e;
+        e.name = fi.fileName();
+        e.path = i.path;
+        e.location = FsHelper::parentPath(i.path);
+        e.isLink = fi.isSymLink();
+        e.isHidden = e.name.startsWith(QLatin1Char('.'));
+        e.mtime = i.when; // "Opened" on this page
+        e.size = fi.size();
+        e.suffix = (e.isHidden && e.name.indexOf(QLatin1Char('.'), 1) < 0) ? QString() : fi.suffix().toLower();
+        e.isExec = fi.isExecutable();
+        out.entries.push_back(std::move(e));
+    }
+    return out;
+}
+
 DirListing listDirectory(const QString &path, int generation, QHash<QString, QString> specials)
 {
+    if (FsHelper::isRecentPath(path))
+        return listRecent(generation);
     if (FsHelper::isTrashPath(path))
         return listTrash(generation);
 
@@ -144,6 +176,8 @@ DirListing listDirectory(const QString &path, int generation, QHash<QString, QSt
 FileModel::FileModel(QObject *parent)
     : QAbstractListModel(parent)
 {
+    connect(this, &FileModel::pathChanged, this, &FileModel::gatheredChanged);
+    connect(this, &FileModel::searchChanged, this, &FileModel::gatheredChanged);
     connect(&m_watcher, &QFutureWatcher<DirListing>::finished, this, &FileModel::onListingReady);
 
     m_refreshDebounce.setSingleShot(true);
@@ -216,7 +250,7 @@ QHash<int, QByteArray> FileModel::roleNames() const
 
 bool FileModel::canGoUp() const
 {
-    return !m_path.isEmpty() && m_path != QLatin1String("/") && !isTrash();
+    return !m_path.isEmpty() && m_path != QLatin1String("/") && !isTrash() && !isRecent();
 }
 
 void FileModel::navigate(const QString &rawPath)
@@ -350,8 +384,11 @@ void FileModel::load(const QString &path, bool inPlace)
         return; // the watcher is off while searching; ignore stray refreshes
     }
     ++m_generation;
-    m_pendingInPlace = inPlace;
+    // A refresh while the folder is still loading replaces that load, so it has to finish
+    // the job as one (scroll to the top, tell the view).
+    m_pendingInPlace = inPlace && !m_loading;
     if (!inPlace) {
+        m_pendingSelect.clear(); // meant for the folder we're leaving
         // Swap paths straight away so the path bar responds instantly.
         if (m_path != path) {
             m_path = path;
@@ -380,7 +417,6 @@ void FileModel::onListingReady()
         pruneSelection();
         applyPendingSelection();
     } else {
-        m_pendingSelect.clear();
         m_selected.clear();
         m_anchor = -1;
         resetVisible();
@@ -401,6 +437,7 @@ void FileModel::onListingReady()
             select(reveal, Replace);
             emit revealIndex(reveal);
         }
+        applyPendingSelection();
     }
 }
 
@@ -412,6 +449,8 @@ void FileModel::watch(const QString &path)
     if (FsHelper::isTrashPath(path)) {
         for (const QString &td : FsHelper::trashDirs())
             m_fsWatcher.addPaths({td + QStringLiteral("/files"), td + QStringLiteral("/info")});
+    } else if (FsHelper::isRecentPath(path)) {
+        m_fsWatcher.addPath(QFileInfo(Recent::file()).absolutePath());
     } else if (!path.isEmpty()) {
         m_fsWatcher.addPath(path);
     }
@@ -882,6 +921,10 @@ void FileModel::selectWhenReady(const QStringList &paths, bool rename)
     m_pendingSelect = paths;
     m_pendingRename = rename;
     m_pendingExpiry.start();
+    // Still loading: what's listed now is the page being left (search results or recent
+    // files can hold the very same file). It's selected once the folder is in.
+    if (m_loading)
+        return;
     if (!applyPendingSelection())
         refresh(); // don't wait for the file watcher
 }

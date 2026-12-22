@@ -119,6 +119,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         text: crumb.modelData.kind === "home" ? Icons.home
                             : crumb.modelData.kind === "trash" ? Icons.trash
+                            : crumb.modelData.kind === "recent" ? Icons.history
                             : crumb.modelData.kind === "drive" ? Icons.usb
                             : Icons.computer
                         font.family: Theme.iconFont

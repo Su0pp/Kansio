@@ -1,4 +1,6 @@
 #include "fshelper.h"
+#include "recent.h"
+#include "showinfolder.h"
 #include <QMutex>
 
 #include <QClipboard>
@@ -68,6 +70,8 @@ QVariantList FsHelper::places() const
     auto pathOf = [&sp](const QString &kind) { return sp.key(kind); };
 
     add(QStringLiteral("Home"), QDir::homePath(), QStringLiteral("home"));
+    if (Recent::enabled())
+        out.append(QVariantMap{{"name", "Recent"}, {"path", "recent:///"}, {"kind", "recent"}});
     add(QStringLiteral("Desktop"), pathOf("desktop"), QStringLiteral("desktop"));
     add(QStringLiteral("Documents"), pathOf("documents"), QStringLiteral("documents"));
     add(QStringLiteral("Downloads"), pathOf("downloads"), QStringLiteral("downloads"));
@@ -295,7 +299,7 @@ QStringList FsHelper::listNames(const QString &dir) const
 
 bool FsHelper::isDir(const QString &path) const
 {
-    if (isTrashPath(path))
+    if (isVirtualPath(path))
         return true;
     return QFileInfo(normalizePath(path)).isDir();
 }
@@ -314,6 +318,8 @@ QString FsHelper::fileName(const QString &path) const
 {
     if (isTrashPath(path))
         return QStringLiteral("Trash");
+    if (isRecentPath(path))
+        return QStringLiteral("Recent");
     if (path == QLatin1String("/"))
         return QStringLiteral("/");
     return QFileInfo(path).fileName();
@@ -373,6 +379,8 @@ QString FsHelper::displayName(const QString &path) const
         return it.value();
     if (isTrashPath(path))
         return QStringLiteral("Trash");
+    if (isRecentPath(path))
+        return QStringLiteral("Recent");
     if (path == QDir::homePath())
         return QStringLiteral("Home");
     if (path == QLatin1String("/"))
@@ -387,6 +395,10 @@ QVariantList FsHelper::crumbs(const QString &path) const
         return out;
     if (isTrashPath(path)) {
         out.append(QVariantMap{{"name", "Trash"}, {"path", "trash:///"}, {"kind", "trash"}});
+        return out;
+    }
+    if (isRecentPath(path)) {
+        out.append(QVariantMap{{"name", "Recent"}, {"path", "recent:///"}, {"kind", "recent"}});
         return out;
     }
     // Inside a folder that's in the trash: show it as Trash > folder > ...
@@ -503,6 +515,8 @@ QString FsHelper::normalizePath(const QString &raw)
         return {};
     if (isTrashPath(p))
         return QStringLiteral("trash:///");
+    if (isRecentPath(p))
+        return QStringLiteral("recent:///");
     if (p.startsWith(QLatin1String("file:")))
         p = QUrl(p).toLocalFile();
     if (p == QLatin1String("~"))
@@ -518,6 +532,8 @@ QString FsHelper::parentPath(const QString &path)
 {
     if (isTrashPath(path))
         return QStringLiteral("trash:///");
+    if (isRecentPath(path))
+        return QStringLiteral("recent:///");
     // The top of a trashed folder goes back to the Trash view.
     for (const QString &td : trashDirs()) {
         const QString files = td + QStringLiteral("/files");
@@ -1013,3 +1029,9 @@ QStringList FsHelper::completeDir(const QString &partial, int max) const
     }
     return out;
 }
+
+void FsHelper::removeRecent(const QStringList &paths) { Recent::remove(paths); }
+void FsHelper::renameRecent(const QString &from, const QString &to) { Recent::rename(from, to); }
+void FsHelper::clearRecent() { Recent::clear(); }
+bool FsHelper::showsInFolder() const { return ShowInFolder::isEnabled(); }
+bool FsHelper::setShowsInFolder(bool on) { return ShowInFolder::setEnabled(on); }

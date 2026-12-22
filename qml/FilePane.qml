@@ -3,7 +3,7 @@ import Kansio
 
 // One folder view: its own model (path, history, selection, filter) and view.
 // A tab holds one, or two side by side in split view.
-// View options (mode, icon size, hidden files, sort) are shared by everything.
+// Layout, icon size and sort can differ per folder (viewFor); the rest is shared by everything.
 Item {
     id: root
 
@@ -14,12 +14,18 @@ Item {
     readonly property bool current: shown && active
     // Split view: show a header with this pane's folder and mark the active one.
     property bool split: false
-    property string viewMode: "grid"
-    property int iconSize: 64
+    // (path) => { mode, iconSize, sortKey, sortAscending }
+    property var viewFor
+    // Follows the folder on screen, not the one still loading, so the old one doesn't
+    // flip to the new one's layout for a moment.
+    property string shownPath: initialPath
+    readonly property var folderView: viewFor ? viewFor(shownPath) : ({ mode: "grid", iconSize: 64, sortKey: 0, sortAscending: true })
+    readonly property string viewMode: folderView.mode
+    readonly property int iconSize: folderView.iconSize
+    readonly property int sortKey: folderView.sortKey
+    readonly property bool sortAscending: folderView.sortAscending
     property bool thumbnails: true
     property bool showHidden: false
-    property int sortKey: 0
-    property bool sortAscending: true
     property string filter: ""
     // File picker (see FileModel)
     property bool pickMode: false
@@ -52,6 +58,7 @@ Item {
     FileModel {
         id: folderModel
         onFolderLoaded: {
+            root.shownPath = path
             const v = viewLoader.item
             if (!v) return
             v.currentIndex = -1
@@ -65,8 +72,6 @@ Item {
             v.currentIndex = i
             Qt.callLater(() => v.positionViewAtIndex(i, GridView.Center))
         }
-        onSortKeyChanged: if (sortKey !== root.sortKey) root.sortEdited(sortKey, sortAscending)
-        onSortAscendingChanged: if (sortAscending !== root.sortAscending) root.sortEdited(sortKey, sortAscending)
         Component.onCompleted: {
             setCutPaths(FileOps.cutPaths)
             navigate(root.initialPath)
@@ -108,7 +113,7 @@ Item {
             id: hIcon
             x: 12
             anchors.verticalCenter: parent.verticalCenter
-            text: folderModel.isTrash ? Icons.trash : folderModel.isSearch ? Icons.search : Icons.folder
+            text: folderModel.isTrash ? Icons.trash : folderModel.isSearch ? Icons.search : folderModel.isRecent ? Icons.history : Icons.folder
             font.family: Theme.iconFont
             font.pixelSize: 16
             color: root.active ? Theme.primary : Theme.textVariant
@@ -213,6 +218,7 @@ Item {
         id: listComp
         FileListView {
             fm: folderModel
+            onSortPicked: (k, a) => root.sortEdited(k, a)
             thumbnails: root.thumbnails
             onZoomRequested: (st) => root.zoomRequested(st)
             onKeyFallback: (e) => root.keyFallback(e)
@@ -232,12 +238,14 @@ Item {
              : folderModel.error.length ? Icons.locked
              : folderModel.isTrash && !folderModel.filter.length ? Icons.trash
              : folderModel.filter.length ? Icons.noResults
+             : folderModel.isRecent ? Icons.history
              : Icons.emptyFolder
         accent: folderModel.error.length ? Theme.red : Theme.blue
         title: folderModel.isSearch ? (folderModel.searching ? "Searching…" : "No results")
              : folderModel.error.length ? "Can't open this folder"
              : folderModel.filter.length ? "No matches"
              : folderModel.isTrash ? "The Trash is empty"
+             : folderModel.isRecent && folderModel.totalCount === 0 ? "No recent files"
              : !folderModel.showHidden && folderModel.hiddenMatching > 0
                ? (folderModel.dirsOnly ? "Only hidden folders here" : "Only hidden files here")
              : folderModel.dirsOnly && folderModel.totalCount > 0 ? "No folders here"
@@ -246,6 +254,7 @@ Item {
         subtitle: folderModel.isSearch ? (folderModel.searching ? folderModel.searchedFolders + " folders checked"
                                                                  : "Try other words, or turn on File contents")
                 : folderModel.error.length ? folderModel.error
+                : folderModel.isRecent && folderModel.totalCount === 0 ? "Files you open here or in other apps show up on this page"
                 : folderModel.filter.length ? "Nothing here matches “" + folderModel.filter + "”"
                 : !folderModel.showHidden && folderModel.hiddenMatching > 0 ? "Press Ctrl+H to show them"
                 : folderModel.dirsOnly && folderModel.totalCount > 0 ? "Only folders can be picked here. Choose this one with Select, or open another"

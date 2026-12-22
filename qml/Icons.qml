@@ -179,6 +179,7 @@ QtObject {
         case "pictures": return pictures
         case "videos": return videos
         case "trash": return trash
+        case "recent": return history
         case "image": return fileImage
         case "audio": return fileMusic
         case "video": return fileVideo

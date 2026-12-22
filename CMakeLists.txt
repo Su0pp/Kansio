@@ -23,6 +23,8 @@ qt_add_executable(kansio
     src/thumbnails.h src/thumbnails.cpp
     src/coverart.h src/coverart.cpp
     src/thumbextra.h src/thumbextra.cpp
+    src/recent.h src/recent.cpp
+    src/showinfolder.h src/showinfolder.cpp
 )
 
 set(KANSIO_QML

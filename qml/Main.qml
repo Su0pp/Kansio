@@ -6,6 +6,11 @@ ApplicationWindow {
     id: win
 
     required property string startPath
+    // Folders and files given at the start: [{ path, select: [files] }], a tab each.
+    property var startItems: []
+    // Opened by another app ("Show in folder"): the saved session stays as it was.
+    property bool guest: false
+    property bool startWithDetails: false
 
     // QSettings hands values back as strings after a restart.
     function boolSetting(key, def) { return String(Fs.setting(key, def)) === "true" }
@@ -28,13 +33,77 @@ ApplicationWindow {
     readonly property var iconSizes: [48, 64, 80, 96, 128, 160, 200, 256]
     property int iconSize: intSetting("view/iconSize", 64)
     onIconSizeChanged: Fs.setSetting("view/iconSize", iconSize)
-    function zoom(steps) {
-        if (steps === 0) { iconSize = 64; return }
-        let i = iconSizes.indexOf(iconSize)
+    function steppedSize(size, steps) {
+        if (steps === 0) return 64
+        let i = iconSizes.indexOf(size)
         if (i < 0) i = 1
-        iconSize = iconSizes[Math.max(0, Math.min(iconSizes.length - 1, i + steps))]
-        if (viewMode !== "grid") viewMode = "grid"
+        return iconSizes[Math.max(0, Math.min(iconSizes.length - 1, i + steps))]
     }
+    function zoom(steps, path) {
+        const p = path || fileModel.path
+        setView(p, { iconSize: steppedSize(viewFor(p).iconSize, steps), mode: "grid" })
+    }
+
+    // ------------------------------------------------------------ a view per folder
+
+    // viewMode, iconSize, sortKey and sortAscending are the defaults. With "Remember each
+    // folder's view" on, changing any of them in a folder is kept for that folder only:
+    // { path: { mode, iconSize, sortKey, sortAscending } }, just the ones that were changed.
+    property bool perFolderView: boolSetting("view/perFolder", true)
+    onPerFolderViewChanged: Fs.setSetting("view/perFolder", perFolderView)
+    property var folderViews: {
+        try { return JSON.parse(String(Fs.setting("view/folders", "{}"))) } catch (e) { return {} }
+    }
+    function remembersView(path) { return !pickerMode && (perFolderView || path.startsWith("recent:")) }
+    function viewFor(path) {
+        const v = { mode: viewMode, iconSize: iconSize, sortKey: sortKey, sortAscending: sortAscending }
+        // Newest first is what a recent list is for, whatever the default.
+        if (path.startsWith("recent:")) { v.sortKey = 2; v.sortAscending = false }
+        return remembersView(path) && folderViews[path] ? Object.assign(v, folderViews[path]) : v
+    }
+    function setView(path, changes) {
+        if (!path) return
+        if (!remembersView(path)) {
+            if (changes.mode !== undefined) viewMode = changes.mode
+            if (changes.iconSize !== undefined) iconSize = changes.iconSize
+            if (changes.sortKey !== undefined) sortKey = changes.sortKey
+            if (changes.sortAscending !== undefined) sortAscending = changes.sortAscending
+            return
+        }
+        const all = Object.assign({}, folderViews)
+        const mine = Object.assign({}, all[path], changes)
+        delete all[path]          // back in at the end: the oldest go first when it's full
+        all[path] = mine
+        const keys = Object.keys(all)
+        for (let i = 0; i < keys.length - 1000; ++i) delete all[keys[i]]
+        folderViews = all
+        Fs.setSetting("view/folders", JSON.stringify(all))
+    }
+    function forgetView(path) {
+        const all = Object.assign({}, folderViews)
+        delete all[path]
+        folderViews = all
+        Fs.setSetting("view/folders", JSON.stringify(all))
+    }
+    // This folder's view becomes the default, and folders with their own forget it.
+    function useViewEverywhere() {
+        const v = viewFor(fileModel.path)
+        const n = Object.keys(folderViews).filter(p => p !== fileModel.path).length
+        const go = () => {
+            folderViews = {}
+            Fs.setSetting("view/folders", "{}")
+            viewMode = v.mode; iconSize = v.iconSize
+            if (!fileModel.isRecent) { sortKey = v.sortKey; sortAscending = v.sortAscending }
+            snackbar.show("Every folder now uses this view", false, false)
+        }
+        if (n === 0) { go(); return }
+        confirmDialog.ask("Use this view for every folder?",
+                          (n === 1 ? "1 other folder has" : n + " other folders have") + " a view of their own, which is forgotten.",
+                          "Use everywhere", go)
+        confirmDialog.icon = Icons.grid
+    }
+    // The current folder's view, for the toolbar and menus.
+    readonly property var view: viewFor(fileModel.path)
     property bool thumbnails: boolSetting("view/thumbnails", true)
     onThumbnailsChanged: Fs.setSetting("view/thumbnails", thumbnails)
 
@@ -54,19 +123,27 @@ ApplicationWindow {
     // ------------------------------------------------------------ shared view options
 
     property bool showHidden: boolSetting("view/showHidden", false)
-    onShowHiddenChanged: Fs.setSetting("view/showHidden", showHidden)
+    // Set while something is switched for this window only (nothing is saved then).
+    property bool passing: false
+    onShowHiddenChanged: if (!passing) Fs.setSetting("view/showHidden", showHidden)
     property int sortKey: intSetting("view/sortKey", 0)
     onSortKeyChanged: Fs.setSetting("view/sortKey", sortKey)
     property bool sortAscending: boolSetting("view/sortAscending", true)
     onSortAscendingChanged: Fs.setSetting("view/sortAscending", sortAscending)
     property bool previewOpen: boolSetting("view/preview", false)
-    onPreviewOpenChanged: Fs.setSetting("view/preview", previewOpen)
+    onPreviewOpenChanged: if (!passing) Fs.setSetting("view/preview", previewOpen)
     property int previewWidth: intSetting("view/previewWidth", 320)
     property bool sidebarOpen: boolSetting("view/sidebar", true)
     onSidebarOpenChanged: Fs.setSetting("view/sidebar", sidebarOpen)
     // Takes effect at the next start (main.cpp reads it before any window exists).
     property bool softwareRendering: boolSetting("view/softwareRendering", false)
     onSoftwareRenderingChanged: Fs.setSetting("view/softwareRendering", softwareRendering)
+    property bool recentFiles: boolSetting("view/recent", true)
+    onRecentFilesChanged: {
+        Fs.setSetting("view/recent", recentFiles)
+        sidebar.reload()
+        if (!recentFiles && fileModel.isRecent) fileModel.navigate(Fs.homePath)
+    }
     property bool reopenTabs: boolSetting("session/restoreTabs", true)
     onReopenTabsChanged: Fs.setSetting("session/restoreTabs", reopenTabs)
 
@@ -134,7 +211,7 @@ ApplicationWindow {
         return { initialPath: e.paths[0], initialPath2: e.paths[1] || "", initialSide: e.side || 0 }
     }
     function saveSession() {
-        if (!tabItems.length || pickerMode) return
+        if (!tabItems.length || pickerMode || guest) return
         Fs.setSetting("session/tabs", JSON.stringify(tabItems.map(t => t.sessionEntry())))
         Fs.setSetting("session/current", currentIndex)
     }
@@ -149,11 +226,21 @@ ApplicationWindow {
                 return ok.length === 2 ? { paths: ok, side: e.side === 1 ? 1 : 0 } : ok[0] || null
             }).filter(e => e !== null)
         }
+        const restored = paths.length > 0
+        if (startItems.length) paths = startItems.map(t => t.path)
         if (!paths.length) paths = [win.startPath]
         for (const p of paths) tabsModel.append(tabEntry(p))
-        const cur = Math.max(0, Math.min(intSetting("session/current", 0), paths.length - 1))
+        const cur = restored ? Math.max(0, Math.min(intSetting("session/current", 0), paths.length - 1)) : 0
         if (cur !== currentIndex) currentIndex = cur
         syncTabs()
+        passing = true
+        if (startWithDetails) previewOpen = true
+        for (let i = 0; i < startItems.length; ++i) {
+            const files = startItems[i].select || []
+            if (files.some(f => Fs.fileName(f).startsWith("."))) showHidden = true
+            if (files.length && tabItems[i] && tabItems[i].model) tabItems[i].model.selectWhenReady(files, false)
+        }
+        passing = false
         focusView()
     }
     Connections {
@@ -207,7 +294,7 @@ ApplicationWindow {
     function finishPick(paths) {
         if (pickerFinished || !paths.length) return
         pickerFinished = true
-        Fs.setSetting("picker/lastFolder", fileModel.isSearch ? Fs.parent(paths[0]) : fileModel.path)
+        Fs.setSetting("picker/lastFolder", fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path)
         const choices = (picker.choices || []).map(c => ({ id: c.id, value: pickChoiceValues[c.id] }))
         pickerDone(true, paths, choices, pickFilterIndex)
         close()
@@ -227,9 +314,9 @@ ApplicationWindow {
     readonly property var pickSelectedFiles: pickSelected.filter(p => !Fs.isDir(p))
     readonly property bool pickCanAccept: {
         if (!pickerMode) return false
-        if (pickKind === "save") return pickerBar.nameText.trim().length > 0 && !fileModel.isTrash && !fileModel.isSearch
+        if (pickKind === "save") return pickerBar.nameText.trim().length > 0 && !fileModel.isTrash && !fileModel.isGathered
         if (pickKind === "saveFiles" || pickFolder)
-            return !fileModel.isTrash && (!fileModel.isSearch || (pickSelected.length === 1 && Fs.isDir(pickSelected[0])))
+            return !fileModel.isTrash && (!fileModel.isGathered || (pickSelected.length === 1 && Fs.isDir(pickSelected[0])))
         return pickSelectedFiles.length > 0 || (pickSelected.length === 1 && Fs.isDir(pickSelected[0]))
     }
     readonly property string pickAcceptText: {
@@ -324,7 +411,7 @@ ApplicationWindow {
 
     readonly property bool split: currentTab ? currentTab.split : false
     readonly property FileModel otherModel: currentTab ? currentTab.otherModel : null
-    readonly property bool otherIsFolder: otherModel !== null && !otherModel.isTrash && !otherModel.isSearch
+    readonly property bool otherIsFolder: otherModel !== null && !otherModel.isTrash && !otherModel.isGathered
     function toggleSplit() { if (currentTab) currentTab.toggleSplit() }
     function copyToOther(move) {
         if (!otherIsFolder) return
@@ -347,7 +434,7 @@ ApplicationWindow {
                                                                      : paths.length + " items"), false, false)
     }
     function pasteInto(dir) {
-        if (fileModel.isTrash) return
+        if (fileModel.isTrash || dir.startsWith("recent:")) return
         if (FileOps.canPaste) FileOps.paste(dir)
     }
     function restoreSelection() {
@@ -374,12 +461,12 @@ ApplicationWindow {
                           "Delete", () => FileOps.deletePermanently(paths))
     }
     function newFile(templatePath) {
-        if (fileModel.isTrash || fileModel.isSearch) return
+        if (fileModel.isTrash || fileModel.isGathered) return
         const p = FileOps.createFile(fileModel.path, templatePath || "")
         if (p) fileModel.selectWhenReady([p], true)   // straight into renaming
     }
     function newFolder() {
-        if (fileModel.isTrash) return
+        if (fileModel.isTrash || fileModel.isRecent) return
         const p = FileOps.createFolder(fileModel.path)
         if (p) fileModel.selectWhenReady([p], true)
     }
@@ -401,6 +488,7 @@ ApplicationWindow {
     }
 
     function handleDrop(urls, dest) {
+        if (dest.startsWith("recent:")) { snackbar.show("Recent files are only a list, nothing can be put here", false, false); return }
         const list = []
         for (let i = 0; i < urls.length; ++i) list.push(urls[i].toString())
         FileOps.drop(list, dest, Fs.keyboardModifiers())
@@ -492,7 +580,7 @@ ApplicationWindow {
     onSearchMinSizeChanged: searchDebounce.restart()
     onSearchDaysChanged: searchDebounce.restart()
     readonly property bool searchFiltered: searchContents || searchKind !== "" || searchMinSize > 0 || searchDays > 0
-    readonly property bool deepSearch: search.open && !fileModel.isTrash && (searchScope === "tree" || searchFiltered)
+    readonly property bool deepSearch: search.open && !fileModel.isTrash && !fileModel.isRecent && (searchScope === "tree" || searchFiltered)
 
     Timer {
         id: searchDebounce
@@ -535,7 +623,7 @@ ApplicationWindow {
         const v = win.currentView
         if (!v) return
         const cur = v.currentIndex >= 0 ? v.currentIndex : fileModel.firstSelectedIndex()
-        const cols = win.viewMode === "grid" && v.columns ? v.columns : 1
+        const cols = win.view.mode === "grid" && v.columns ? v.columns : 1
         const next = Math.max(0, Math.min(fileModel.count - 1, cur + dx + dy * cols))
         if (next === cur) return
         v.moveTo(next, null)
@@ -567,6 +655,13 @@ ApplicationWindow {
         ])
     }
 
+    function clearRecent() {
+        confirmDialog.ask("Clear recent files?",
+                          "The list is shared with other apps, so it's emptied there too. The files themselves stay.",
+                          "Clear", () => Fs.clearRecent())
+        confirmDialog.icon = Icons.history
+    }
+
     function openContextMenu(index, x, y) {
         const p = Qt.point(x, y)
         if (fileModel.isTrash) {
@@ -587,6 +682,16 @@ ApplicationWindow {
                 { separator: true },
                 { label: "Delete permanently", icon: Icons.deleteForever, shortcut: "Delete", danger: true,
                   action: deleteSelection }
+            ])
+            return
+        }
+        if (index < 0 && fileModel.isRecent) {
+            fileModel.clearSelection()
+            contextMenu.openAt(p.x, p.y, [
+                { label: "Select all", icon: Icons.selectAll, shortcut: "Ctrl+A", action: () => fileModel.selectAll() },
+                { separator: true },
+                { label: "Clear recent files…", icon: Icons.deleteForever, danger: true,
+                  enabled: fileModel.count > 0, action: clearRecent }
             ])
             return
         }
@@ -621,6 +726,7 @@ ApplicationWindow {
                 { label: fileModel.showHidden ? "Hide hidden files" : "Show hidden files",
                   icon: fileModel.showHidden ? Icons.eyeOff : Icons.eye, shortcut: "Ctrl+H",
                   action: () => win.showHidden = !win.showHidden },
+                { label: "Use this view everywhere", icon: Icons.grid, action: useViewEverywhere },
                 { separator: true },
                 { label: FileOps.canUndo ? FileOps.undoLabel : "Undo", icon: Icons.undo, shortcut: "Ctrl+Z",
                   enabled: FileOps.canUndo, action: () => FileOps.undo() }
@@ -638,7 +744,7 @@ ApplicationWindow {
                                          : single ? "Open" : "Open " + paths.length + " items",
               icon: singleDir ? Icons.folderOpen : Icons.openWith, shortcut: "Enter",
               action: () => fileModel.activateSelection() },
-            ...(fileModel.isSearch && single ? [{ label: "Open containing folder", icon: Icons.folderOpen,
+            ...(fileModel.isGathered && single ? [{ label: "Open containing folder", icon: Icons.folderOpen,
                 action: () => { fileModel.navigate(it.location); fileModel.selectWhenReady([it.filePath], false) } }] : []),
             { label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", enabled: singleDir,
               action: () => openTab(it.filePath, false) },
@@ -666,18 +772,20 @@ ApplicationWindow {
             { separator: true },
             ...(paths.every(p => FileOps.isArchive(p)) ? [
                 { label: "Extract here", icon: Icons.fileArchive,
-                  action: () => FileOps.extract(paths, fileModel.isSearch ? Fs.parent(paths[0]) : fileModel.path, false) },
+                  action: () => FileOps.extract(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path, false) },
                 { label: single ? "Extract to “" + it.name.replace(/(\.tar)?\.[^.]+$/, "") + "/”" : "Extract each to its own folder",
                   icon: Icons.newFolder,
-                  action: () => FileOps.extract(paths, fileModel.isSearch ? Fs.parent(paths[0]) : fileModel.path, true) }
+                  action: () => FileOps.extract(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path, true) }
             ] : []),
             { label: "Compress…", icon: Icons.fileArchive,
-              action: () => compressDialog.show(paths, fileModel.isSearch ? Fs.parent(paths[0]) : fileModel.path) },
+              action: () => compressDialog.show(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path) },
             { label: single ? "Copy path" : "Copy paths", icon: Icons.link,
               action: () => Fs.copyText(paths.join("\n")) },
             { label: "Permissions…", icon: Icons.locked, enabled: !fileModel.isTrash,
               action: () => permissionsDialog.show(paths) },
             { separator: true },
+            ...(fileModel.isRecent ? [{ label: "Remove from Recent", icon: Icons.close,
+                                        action: () => Fs.removeRecent(paths) }] : []),
             { label: "Move to Trash", icon: Icons.trash, shortcut: "Delete", action: trashSelection },
             { label: "Delete permanently", icon: Icons.deleteForever, shortcut: "Shift+Del", danger: true,
               action: deleteSelection }
@@ -716,6 +824,7 @@ ApplicationWindow {
         function onJobDone(id, kind, dest, created) {
             sidebar.refreshTrash()
             if (win.fileModel.isSearch) { win.fileModel.pruneMissing(); return }
+            if (win.fileModel.isRecent) { win.fileModel.refresh(); return }
             // Select what just arrived in the folder you're looking at.
             if (kind !== "trash" && kind !== "delete" && kind !== "restore" && created.length) {
                 if (dest === fileModel.path) fileModel.selectWhenReady(created, false)
@@ -833,7 +942,7 @@ ApplicationWindow {
         const trash = fileModel.isTrash
         const first = n ? fileModel.get(fileModel.indexOfPath(sel[0])) : ({})
         const singleDir = n === 1 && first.isDir
-        const here = fileModel.isSearch ? (n ? Fs.parent(sel[0]) : fileModel.path) : fileModel.path
+        const here = fileModel.isGathered ? (n ? Fs.parent(sel[0]) : fileModel.path) : fileModel.path
         const c = []
         const add = (id, label, icon, run, extra) => c.push(Object.assign({ id: id, label: label, icon: icon, run: run }, extra || {}))
 
@@ -868,7 +977,7 @@ ApplicationWindow {
         }
 
         // This folder
-        if (!trash && !fileModel.isSearch) {
+        if (!trash && !fileModel.isGathered) {
             add("newFolder", "New folder", Icons.newFolder, newFolder, { shortcut: "Ctrl+Shift+N", keywords: "create directory mkdir" })
             add("newFile", "New file", Icons.newFile, () => newFile(""), { shortcut: "Ctrl+Alt+N", keywords: "create touch" })
             for (const t of FileOps.templates())
@@ -881,6 +990,10 @@ ApplicationWindow {
         }
         if (fileModel.count) add("selectAll", "Select all", Icons.selectAll, () => fileModel.selectAll(), { shortcut: "Ctrl+A" })
         if (FileOps.canUndo) add("undo", FileOps.undoLabel, Icons.undo, () => FileOps.undo(), { shortcut: "Ctrl+Z" })
+        if (fileModel.isRecent) {
+            if (n) add("forgetRecent", "Remove from Recent", Icons.close, () => Fs.removeRecent(sel), { keywords: "history forget" })
+            add("clearRecent", "Clear recent files…", Icons.deleteForever, clearRecent, { keywords: "history forget" })
+        }
         if (trash) add("emptyTrash", "Empty Trash", Icons.deleteForever, emptyTrash)
         add("search", "Search", Icons.search, () => search.activate(), { shortcut: "Ctrl+F", keywords: "find" })
         add("refresh", "Reload", Icons.refresh, () => fileModel.refresh(), { shortcut: "F5", keywords: "refresh" })
@@ -904,8 +1017,8 @@ ApplicationWindow {
         add("reopenTab", "Reopen closed tab", Icons.undo, reopenTab, { shortcut: "Ctrl+Shift+T" })
 
         // View
-        add("grid", "Grid view", Icons.grid, () => win.viewMode = "grid", { shortcut: "Ctrl+1", keywords: "icons" })
-        add("listView", "List view", Icons.list, () => win.viewMode = "list", { shortcut: "Ctrl+2", keywords: "details" })
+        add("grid", "Grid view", Icons.grid, () => setView(fileModel.path, { mode: "grid" }), { shortcut: "Ctrl+1", keywords: "icons" })
+        add("listView", "List view", Icons.list, () => setView(fileModel.path, { mode: "list" }), { shortcut: "Ctrl+2", keywords: "details" })
         add("zoomIn", "Zoom in", Icons.zoomIn, () => zoom(1), { shortcut: "Ctrl++", keywords: "bigger larger" })
         add("zoomOut", "Zoom out", Icons.minus, () => zoom(-1), { shortcut: "Ctrl+-", keywords: "smaller" })
         add("zoomReset", "Reset zoom", Icons.zoomIn, () => zoom(0), { shortcut: "Ctrl+0" })
@@ -915,6 +1028,9 @@ ApplicationWindow {
             () => win.thumbnails = !win.thumbnails, { keywords: "previews pictures" })
         add("details", win.previewOpen ? "Hide details pane" : "Show details pane", Icons.sidePanel,
             () => win.previewOpen = !win.previewOpen, { shortcut: "Ctrl+I", keywords: "info preview panel" })
+        add("viewEverywhere", "Use this view everywhere", Icons.grid, useViewEverywhere, { keywords: "default layout sort size all every folder" })
+        if (remembersView(fileModel.path) && folderViews[fileModel.path])
+            add("viewReset", "Reset this folder's view", Icons.undo, () => forgetView(fileModel.path), { keywords: "default layout sort size" })
         add("sidebar", win.sidebarOpen ? "Hide sidebar" : "Show sidebar", Icons.sidebarLeft,
             () => win.sidebarOpen = !win.sidebarOpen, { shortcut: "F9", keywords: "places panel" })
         add("split", win.split ? "Close split view" : "Split view", Icons.splitView, toggleSplit, { shortcut: "F3", keywords: "dual pane two" })
@@ -925,10 +1041,10 @@ ApplicationWindow {
         const sortNames = ["name", "size", "modified date", "type"]
         for (let k = 0; k < 4; ++k)
             if (fileModel.sortKey !== k)
-                add("sort" + k, "Sort by " + sortNames[k], Icons.sort, () => win.sortKey = k, { keywords: "order" })
+                add("sort" + k, "Sort by " + sortNames[k], Icons.sort, () => setView(fileModel.path, { sortKey: k }), { keywords: "order" })
         add("sortDir", fileModel.sortAscending ? "Sort descending" : "Sort ascending",
             fileModel.sortAscending ? Icons.sortDesc : Icons.sortAsc,
-            () => win.sortAscending = !fileModel.sortAscending, { keywords: "order reverse" })
+            () => setView(fileModel.path, { sortAscending: !fileModel.sortAscending }), { keywords: "order reverse" })
 
         // Kansio
         add("settings", "Settings", Icons.settings, () => settingsDialog.show(), { shortcut: "Ctrl+,", keywords: "preferences options theme" })
@@ -940,7 +1056,7 @@ ApplicationWindow {
     function palettePlaces() {
         const out = []
         for (const p of Fs.places())
-            out.push({ kind: "place", label: p.name, detail: p.path, icon: Icons.folder, path: p.path })
+            out.push({ kind: "place", label: p.name, detail: p.path, icon: p.kind === "recent" ? Icons.history : Icons.folder, path: p.path })
         for (const b of Fs.bookmarks())
             out.push({ kind: "bookmark", label: b.name, detail: b.path, icon: Icons.bookmark, path: b.path })
         for (const d of Fs.drives())
@@ -974,11 +1090,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+H"; onActivated: win.showHidden = !win.showHidden }
     Shortcut { sequence: "Ctrl+Alt+N"; onActivated: win.newFile("") }
     Shortcut { sequences: ["F5", "Ctrl+R"]; onActivated: fileModel.refresh() }
-    Shortcut { sequence: "Ctrl+1"; onActivated: win.viewMode = "grid" }
+    Shortcut { sequence: "Ctrl+1"; onActivated: win.setView(win.fileModel.path, { mode: "grid" }) }
     Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: win.zoom(1) }
     Shortcut { sequence: "Ctrl+-"; onActivated: win.zoom(-1) }
     Shortcut { sequence: "Ctrl+0"; onActivated: win.zoom(0) }
-    Shortcut { sequence: "Ctrl+2"; onActivated: win.viewMode = "list" }
+    Shortcut { sequence: "Ctrl+2"; onActivated: win.setView(win.fileModel.path, { mode: "list" }) }
     Shortcut { sequence: "Alt+Left"; onActivated: fileModel.back() }
     Shortcut { sequence: "Alt+Right"; onActivated: fileModel.forward() }
     Shortcut { sequence: "Alt+Up"; onActivated: fileModel.up() }
@@ -1005,7 +1121,7 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+F5"; onActivated: win.copyToOther(false) }
     Shortcut { sequence: "Shift+F6"; onActivated: win.copyToOther(true) }
     Shortcut { sequence: "F9"; onActivated: win.sidebarOpen = !win.sidebarOpen }
-    Shortcut { sequence: "Ctrl+D"; onActivated: if (!win.fileModel.isTrash) win.toggleBookmark(win.fileModel.path) }
+    Shortcut { sequence: "Ctrl+D"; onActivated: if (!win.fileModel.isTrash && !win.fileModel.isRecent) win.toggleBookmark(win.fileModel.path) }
 
     // Mouse back / forward buttons anywhere in the window.
     MouseArea {
@@ -1045,7 +1161,9 @@ ApplicationWindow {
         onBookmarkMenu: (p, n, x, y) => win.openBookmarkMenu(p, n, x, y)
         onPlaceMenu: (p, x, y) => contextMenu.openAt(x, y, [
             { label: "Open", icon: Icons.folderOpen, action: () => win.fileModel.navigate(p) },
-            { label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", action: () => win.openTab(p, false) }
+            { label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", action: () => win.openTab(p, false) },
+            ...(p.startsWith("recent:") ? [{ separator: true },
+                { label: "Clear recent files…", icon: Icons.deleteForever, danger: true, action: win.clearRecent }] : [])
         ])
         dragActive: win.currentView ? win.currentView.dragging : false
     }
@@ -1152,14 +1270,14 @@ ApplicationWindow {
                         IconButton {
                             size: 36; iconSize: 18
                             icon: Icons.grid; tip: "Grid (Ctrl+1)"
-                            checked: win.viewMode === "grid"
-                            onClicked: win.viewMode = "grid"
+                            checked: win.view.mode === "grid"
+                            onClicked: win.setView(win.fileModel.path, { mode: "grid" })
                         }
                         IconButton {
                             size: 36; iconSize: 18
                             icon: Icons.list; tip: "List (Ctrl+2)"
-                            checked: win.viewMode === "list"
-                            onClicked: win.viewMode = "list"
+                            checked: win.view.mode === "list"
+                            onClicked: win.setView(win.fileModel.path, { mode: "list" })
                         }
                     }
                 }
@@ -1195,8 +1313,8 @@ ApplicationWindow {
                         x: sortButton.width - width
                         sortKey: fileModel.sortKey
                         ascending: fileModel.sortAscending
-                        onSortKeyPicked: (k) => win.sortKey = k
-                        onAscendingPicked: (a) => win.sortAscending = a
+                        onSortKeyPicked: (k) => win.setView(win.fileModel.path, { sortKey: k })
+                        onAscendingPicked: (a) => win.setView(win.fileModel.path, { sortAscending: a })
                     }
                 }
                 IconButton {
@@ -1217,7 +1335,7 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.leftMargin: 12
             anchors.rightMargin: 12
-            visible: search.open && !win.fileModel.isTrash
+            visible: search.open && !win.fileModel.isTrash && !win.fileModel.isRecent
             height: visible ? 40 : 0
             scope: win.searchScope
             contents: win.searchContents
@@ -1289,12 +1407,9 @@ ApplicationWindow {
                         required property int index
                         anchors.fill: parent
                         current: index === win.currentIndex
-                        viewMode: win.viewMode
-                        iconSize: win.iconSize
+                        viewFor: win.viewFor
                         thumbnails: win.thumbnails
                         showHidden: win.showHidden
-                        sortKey: win.sortKey
-                        sortAscending: win.sortAscending
                         filter: current && !win.deepSearch ? search.text : ""
                         holdFocus: pathBar.editing || search.open || pickerBar.nameFocused
                         pickMode: win.pickerMode
@@ -1305,10 +1420,10 @@ ApplicationWindow {
                         onContextMenu: (i, x, y) => win.openContextMenu(i, x, y)
                         onRenameError: (msg) => snackbar.show(msg, false, true)
                         onDropRequested: (urls, dest) => win.handleDrop(urls, dest)
-                        onZoomRequested: (st) => win.zoom(st)
+                        onZoomRequested: (st, path) => win.zoom(st, path)
                         onOpenInNewTab: (p) => win.openTab(p, false)
                         onEmptyTrashRequested: win.emptyTrash()
-                        onSortEdited: (k, a) => { win.sortKey = k; win.sortAscending = a }
+                        onSortEdited: (k, a, path) => win.setView(path, { sortKey: k, sortAscending: a })
                         onLayoutChanged: win.saveSession()
                     }
                 }
@@ -1453,6 +1568,7 @@ ApplicationWindow {
         id: batchRename
         onRenamed: (newPaths) => {
             if (win.fileModel.isSearch) win.fileModel.pruneMissing()
+            else if (win.fileModel.isRecent) win.fileModel.refresh()
             else win.fileModel.selectWhenReady(newPaths, false)
         }
         onClosed: win.focusView()

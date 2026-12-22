@@ -36,7 +36,7 @@ Rectangle {
 
     FileInfo {
         id: loader
-        paths: (root.folderMode ? (root.fm && !root.fm.isTrash ? [root.fm.path] : []) : root.paths)
+        paths: (root.folderMode ? (root.fm && !root.fm.isTrash && !root.fm.isRecent ? [root.fm.path] : []) : root.paths)
                .filter(p => p && p.length > 0)
     }
     readonly property var info: loader.info
@@ -171,7 +171,7 @@ Rectangle {
     // Nothing to describe (Trash root with no selection)
     EmptyState {
         anchors.centerIn: parent
-        visible: root.folderMode && root.fm && root.fm.isTrash
+        visible: root.folderMode && root.fm && (root.fm.isTrash || root.fm.isRecent)
         glyph: Icons.info
         title: "Select something"
         subtitle: "Its details show up here"
@@ -180,7 +180,7 @@ Rectangle {
     Flickable {
         id: flick
         anchors.fill: parent
-        visible: !(root.folderMode && root.fm && root.fm.isTrash)
+        visible: !(root.folderMode && root.fm && (root.fm.isTrash || root.fm.isRecent))
         contentHeight: col.implicitHeight + 32
         boundsBehavior: Flickable.StopAtBounds
         clip: true

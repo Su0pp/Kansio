@@ -9,6 +9,7 @@
 #include "thumbnails.h"
 #include "apps.h"
 #include "portal.h"
+#include "showinfolder.h"
 
 #include <QIcon>
 #include <QSettings>
@@ -60,9 +61,11 @@ private:
 
 static void usage()
 {
-    std::fputs("Usage: kansio [FOLDER]\n"
+    std::fputs("Usage: kansio [FOLDER | FILE]...    folders open in tabs, files are shown selected\n"
+               "       kansio --select FILE...    show files in their folder (for scripts and other apps)\n"
                "       kansio --version\n"
                "       kansio --portal            run as the xdg-desktop-portal file chooser\n"
+               "       kansio --file-manager      answer \"Show in folder\" from other apps (started by D-Bus)\n"
                "       kansio --pick open|save|folder [--multiple] [--filename NAME]\n"
                "                     [--folder DIR] [--filter 'Label|*.png;image/*'] ...\n"
                "                                  pick files and print their paths, one per line\n",
@@ -103,8 +106,13 @@ int main(int argc, char *argv[])
         }
     }
     for (int i = 1; i < argc; ++i)
-        if (std::strcmp(argv[i], "--portal") == 0)
+        if (std::strcmp(argv[i], "--portal") == 0 || std::strcmp(argv[i], "--file-manager") == 0)
             findDisplayForPortal();
+    if (argc > 1 && std::strcmp(argv[1], "--file-manager") == 0) {
+        QCoreApplication app(argc, argv);
+        ShowInFolder service;
+        return service.start() ? app.exec() : 1;
+    }
     QGuiApplication app(argc, argv);
     QGuiApplication::setOrganizationName(QStringLiteral("kansio"));
     QGuiApplication::setApplicationName(QStringLiteral("kansio"));
@@ -215,22 +223,55 @@ int main(int argc, char *argv[])
         return code;
     }
 
-    QString start = QDir::homePath();
-    // Restore last session's tabs only when started without a folder argument.
-    const bool restore = args.size() <= 1;
-    if (args.size() > 1) {
-        const QString p = FsHelper::normalizePath(args.at(1));
-        if (FsHelper::isTrashPath(p) || QFileInfo(p).isDir())
-            start = p;
-        else if (QFileInfo(p).exists())
-            start = FsHelper::parentPath(p);
+    // Folders and files on the command line: one tab per folder, with the files selected.
+    // --select / --folders / --properties come from "Show in folder" in other apps; those
+    // windows leave the saved session alone.
+    QStringList items = args.mid(1);
+    const QString mode = items.value(0).startsWith(QLatin1String("--")) ? items.takeFirst() : QString();
+    QVariantList startItems;
+    QHash<QString, int> tabOf;
+    for (const QString &raw : std::as_const(items)) {
+        const QString p = FsHelper::normalizePath(raw);
+        const bool folder = mode != QLatin1String("--select") && mode != QLatin1String("--properties")
+            && (FsHelper::isVirtualPath(p) || QFileInfo(p).isDir());
+        const QFileInfo fi(p);
+        if (!folder && !fi.exists() && !fi.isSymLink()) {
+            // Gone meanwhile (a deleted download): at least open where it was.
+            const QString parent = FsHelper::parentPath(p);
+            if (QFileInfo(parent).isDir() && !tabOf.contains(parent)) {
+                tabOf.insert(parent, startItems.size());
+                startItems << QVariantMap{ {"path", parent}, {"select", QStringList()} };
+            }
+            continue;
+        }
+        const QString dir = folder ? p : FsHelper::parentPath(p);
+        if (!tabOf.contains(dir)) {
+            tabOf.insert(dir, startItems.size());
+            startItems << QVariantMap{ {"path", dir}, {"select", QStringList()} };
+        }
+        if (!folder) {
+            QVariantMap m = startItems.at(tabOf.value(dir)).toMap();
+            m["select"] = m.value("select").toStringList() << p;
+            startItems[tabOf.value(dir)] = m;
+        }
     }
 
-    engine.setInitialProperties({{QStringLiteral("startPath"), start},
-                                 {QStringLiteral("restoreSession"), restore}});
+    engine.setInitialProperties({{QStringLiteral("startPath"), QDir::homePath()},
+                                 {QStringLiteral("startItems"), startItems},
+                                 {QStringLiteral("guest"), !mode.isEmpty()},
+                                 {QStringLiteral("startWithDetails"), mode == QLatin1String("--properties")},
+                                 // Last session's tabs only come back when nothing was asked for.
+                                 {QStringLiteral("restoreSession"), startItems.isEmpty()}});
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Kansio/Main.qml")));
+    if (!mode.isEmpty() && !engine.rootObjects().isEmpty()) {
+        // Asked for by another app: come to the front with the token it passed on.
+        if (auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
+            w->requestActivate();
+    }
+    // Used up by now; apps started from here mustn't inherit it.
+    QTimer::singleShot(1500, &app, [] { qunsetenv("XDG_ACTIVATION_TOKEN"); qunsetenv("DESKTOP_STARTUP_ID"); });
     IdleTrimmer trimmer(&engine);
     app.installEventFilter(&trimmer);
     return app.exec();

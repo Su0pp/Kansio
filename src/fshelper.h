@@ -92,6 +92,17 @@ public:
     // Every trash directory that exists: home trash plus $topdir/.Trash-$uid, $topdir/.Trash/$uid.
     static QStringList trashDirs();
     static bool isTrashPath(const QString &p) { return p.startsWith(QLatin1String("trash:")); }
+    static bool isRecentPath(const QString &p) { return p.startsWith(QLatin1String("recent:")); }
+    // Pages that aren't a folder on disk.
+    static bool isVirtualPath(const QString &p) { return isTrashPath(p) || isRecentPath(p); }
+
+    // Recent files (shared with GTK apps)
+    Q_INVOKABLE void removeRecent(const QStringList &paths);
+    Q_INVOKABLE void renameRecent(const QString &from, const QString &to);
+    Q_INVOKABLE void clearRecent();
+    // "Show in folder" from other apps opens Kansio
+    Q_INVOKABLE bool showsInFolder() const;
+    Q_INVOKABLE bool setShowsInFolder(bool on);
 
 signals:
     void bookmarksChanged();

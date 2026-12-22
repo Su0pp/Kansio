@@ -1,4 +1,5 @@
 #include "apps.h"
+#include "recent.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -600,6 +601,8 @@ bool Apps::launch(const QString &appId, const QStringList &paths)
     }
     if (!ok)
         emit message(QStringLiteral("Couldn't start %1").arg(it->name), true);
+    else
+        Recent::add(paths);
     return ok;
 }
 

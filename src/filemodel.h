@@ -64,6 +64,10 @@ class FileModel : public QAbstractListModel
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY historyChanged)
     Q_PROPERTY(bool canGoUp READ canGoUp NOTIFY pathChanged)
     Q_PROPERTY(bool isTrash READ isTrash NOTIFY pathChanged)
+    // The recent files page
+    Q_PROPERTY(bool isRecent READ isRecent NOTIFY pathChanged)
+    // Search results or recent files: items from many folders, nothing can be put "here".
+    Q_PROPERTY(bool isGathered READ isGathered NOTIFY gatheredChanged)
     // Search mode: the list shows results from the current folder and below.
     Q_PROPERTY(bool isSearch READ isSearch NOTIFY searchChanged)
     Q_PROPERTY(bool searching READ searching NOTIFY searchChanged)
@@ -120,6 +124,8 @@ public:
     bool canGoForward() const { return !m_forward.isEmpty(); }
     bool canGoUp() const;
     bool isTrash() const { return m_path.startsWith(QLatin1String("trash:")); }
+    bool isRecent() const { return m_path.startsWith(QLatin1String("recent:")); }
+    bool isGathered() const { return m_searchMode || isRecent(); }
     bool isSearch() const { return m_searchMode; }
     bool searching() const { return m_searchRunning; }
     bool searchLimitHit() const { return m_searchLimitHit; }
@@ -182,6 +188,7 @@ public:
 
 signals:
     void pathChanged();
+    void gatheredChanged();
     void showHiddenChanged();
     void filterChanged();
     void sortChanged();
