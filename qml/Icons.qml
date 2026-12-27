@@ -37,6 +37,7 @@ QtObject {
     readonly property string refresh:     g(0xF0450)
     readonly property string chevron:     g(0xF0142)
     readonly property string check:       g(0xF012C)
+    readonly property string keyboard:    g(0xF030C)
     readonly property string pencil:      g(0xF03EB)
     readonly property string alert:       g(0xF05D6)
     readonly property string emptyFolder: g(0xF0256)

@@ -129,7 +129,7 @@ Popup {
     }
 
     parent: Overlay.overlay
-    width: 248
+    width: 268
     height: Math.min(fullHeight, parent ? parent.height - 16 : fullHeight)
     padding: 6
     modal: false

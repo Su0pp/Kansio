@@ -122,6 +122,7 @@ Popup {
         id: keys
         focus: true
         Keys.onPressed: (e) => {
+            if (Shortcuts.matches("quickLook", e.key, e.modifiers)) { e.accepted = true; root.close(); return }
             if (root.mediaActive && !(e.modifiers & (Qt.ControlModifier | Qt.AltModifier))) {
                 const shift = e.modifiers & Qt.ShiftModifier
                 e.accepted = true
@@ -142,7 +143,6 @@ Popup {
                 e.accepted = false
             }
             switch (e.key) {
-            case Qt.Key_Space:
             case Qt.Key_Escape: root.close(); break
             case Qt.Key_Left: root.step(-1, 0); break
             case Qt.Key_Right: root.step(1, 0); break
@@ -240,7 +240,7 @@ Popup {
                     visible: !root.info.isDir
                     onClicked: { root.close(); root.openWithRequested(root.path) }
                 }
-                IconButton { icon: Icons.close; tip: "Close (Space)"; onClicked: root.close() }
+                IconButton { icon: Icons.close; tip: "Close"; command: "quickLook"; onClicked: root.close() }
             }
         }
 

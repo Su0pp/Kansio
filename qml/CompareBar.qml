@@ -128,7 +128,8 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             size: 36; iconSize: 18
             icon: Icons.close
-            tip: "Stop comparing (Shift+F3)"
+            tip: "Stop comparing"
+            command: "compare"
             onClicked: root.stopRequested()
         }
     }

@@ -182,7 +182,8 @@ Item {
         size: 34
         iconSize: 18
         icon: Icons.plus
-        tip: "New tab (Ctrl+T)"
+        tip: "New tab"
+        command: "newTab"
         onClicked: root.newTab()
     }
 }

@@ -9,6 +9,7 @@ Item {
 
     property string icon
     property string tip
+    property string command // its key goes in the tip; see Shortcuts
     property bool checked: false
     property int size: 40
     property int iconSize: 20
@@ -76,6 +77,7 @@ Item {
 
     TipM3 {
         visible: root.tip.length > 0 && mouse.containsMouse && !mouse.pressed
-        text: root.tip
+        readonly property string key: root.command ? Shortcuts.labels[root.command] || "" : ""
+        text: root.tip + (key ? " (" + key + ")" : "")
     }
 }

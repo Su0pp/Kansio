@@ -12,6 +12,8 @@ Popup {
     property var types: ["any"]
     property string mode: "background"
     property bool confirm: false
+    property string shortcut
+    property var shortcutFrom: ({}) // what has that key until this is saved
     property var verdict: ({})
     readonly property bool complete: nameField.text.trim().length > 0 && commandField.text.trim().length > 0
                                      && (types.length > 0 || extField.text.trim().length > 0) && !verdict.error
@@ -32,14 +34,17 @@ Popup {
         types = a.types ? Array.from(a.types) : ["any"]
         mode = a.mode || "background"
         confirm = !!a.confirm
+        shortcut = a.shortcut || ""
+        shortcutFrom = {}
         verdict = Actions.check(commandField.text)
     }
     function accept() {
         if (!complete) return
+        keyChips.release(shortcut, shortcutFrom)
         // Anything else that was in the file by hand stays.
         Actions.save(Object.assign({}, original, {
             name: nameField.text.trim(), command: commandField.text.trim(), icon: icon, types: types,
-            extensions: extField.text.trim(), mode: mode, confirm: confirm
+            extensions: extField.text.trim(), mode: mode, confirm: confirm, shortcut: shortcut
         }))
         close()
     }
@@ -71,7 +76,7 @@ Popup {
     modal: true
     focus: true
     padding: 0
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: keyChips.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
 
     Overlay.modal: Rectangle { color: Theme.alpha(Theme.bgDark, 0.6) }
     background: Rectangle { color: Theme.surfaceContainerHigh; radius: Theme.radiusXl }
@@ -361,6 +366,28 @@ Popup {
                     font.family: Theme.font
                     font.pixelSize: Theme.textSm
                     color: Theme.textVariant
+                }
+                Item {
+                    width: parent.width
+                    height: Math.max(48, keyChips.implicitHeight + 16)
+                    Text {
+                        x: 4
+                        height: 48
+                        verticalAlignment: Text.AlignVCenter
+                        text: "Shortcut"
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textMd + 1
+                        color: Theme.textColor
+                    }
+                    KeyChips {
+                        id: keyChips
+                        anchors.right: parent.right
+                        y: 8
+                        single: true
+                        owner: root.original.id ? "action:" + root.original.id : ""
+                        keys: root.shortcut ? [root.shortcut] : []
+                        onEdited: (keys, key, holder) => { root.shortcut = keys[0] || ""; root.shortcutFrom = holder }
+                    }
                 }
                 Item {
                     width: parent.width

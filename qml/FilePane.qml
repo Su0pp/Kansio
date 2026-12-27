@@ -185,7 +185,7 @@ Item {
                 anchors.right: emptyBtn.left
                 anchors.verticalCenter: parent.verticalCenter
                 elide: Text.ElideRight
-                text: "Restore items with right-click, or Ctrl+Z right after deleting"
+                text: "Restore items with right-click, or undo right after deleting"
                       + (root.trashDays > 0 ? ". After " + root.trashDays + " days they're deleted for good" : "")
                 font.family: Theme.font
                 font.pixelSize: Theme.textSm
@@ -299,7 +299,7 @@ Item {
                 : folderModel.error.length ? folderModel.error
                 : folderModel.isRecent && folderModel.totalCount === 0 ? "Files you open here or in other apps show up on this page"
                 : folderModel.filter.length ? "Nothing here matches “" + folderModel.filter + "”"
-                : !folderModel.showHidden && folderModel.hiddenMatching > 0 ? "Press Ctrl+H to show them"
+                : !folderModel.showHidden && folderModel.hiddenMatching > 0 ? (Shortcuts.labels.hidden ? "Press " + Shortcuts.labels.hidden + " to show them" : "The eye button shows them")
                 : folderModel.dirsOnly && folderModel.totalCount > 0 ? "Only folders can be picked here. Choose this one with Select, or open another"
                 : folderModel.totalCount > 0 && folderModel.pickMode ? "The files here aren't the type asked for. Try another type in the filter at the bottom"
                 : ""

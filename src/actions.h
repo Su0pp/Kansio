@@ -9,12 +9,13 @@
 // Custom actions: the user's own commands for the right-click menu and the command palette.
 // Kept in ~/.config/kansio/actions.json, which may be edited by hand as well.
 //
-// An action: { id, name, icon, command, types, extensions, mode, confirm }
+// An action: { id, name, icon, command, types, extensions, mode, confirm, shortcut }
 //   icon        a name from Icons.qml
 //   command     shell, with {file} {files} {name} {stem} {ext} {folder}
 //   types       any of "any" "file" "folder" "image" "video" "audio" "text" "archive"
 //   extensions  "png, jpg": also these, whatever `types` says
 //   mode        "background" (progress card), "app" (start and forget), "terminal"
+//   shortcut    "Ctrl+J"; see shortcuts.h
 class Actions : public QObject
 {
     Q_OBJECT

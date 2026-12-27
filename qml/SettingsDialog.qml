@@ -11,6 +11,7 @@ Popup {
     required property var app
     // An action to edit, or null for a new one
     signal editAction(var action)
+    signal shortcutsRequested
 
     function show() { Actions.reload(); open(); body.forceActiveFocus(); flick.contentY = 0 }
 
@@ -230,7 +231,7 @@ Popup {
         id: body
         implicitHeight: header.height + flick.contentHeight + 8
         focus: true
-        Keys.onPressed: (e) => { if (e.key === Qt.Key_Comma && e.modifiers & Qt.ControlModifier) { root.close(); e.accepted = true } }
+        Keys.onPressed: (e) => { if (Shortcuts.matches("settings", e.key, e.modifiers)) { root.close(); e.accepted = true } }
 
         Item {
             id: header
@@ -300,7 +301,7 @@ Popup {
                 Row_ {
                     icon: Icons.grid
                     title: "Layout"
-                    subtitle: root.app.perFolderView ? "For folders without a view of their own" : "Ctrl+1 / Ctrl+2"
+                    subtitle: root.app.perFolderView ? "For folders without a view of their own" : [Shortcuts.labels.grid, Shortcuts.labels.listView].filter(k => k).join(" / ")
                     Segmented {
                         options: [{ id: "grid", label: "Grid" }, { id: "list", label: "List" }]
                         value: root.app.viewMode
@@ -316,14 +317,14 @@ Popup {
                         IconButton {
                             size: 36; iconSize: 18
                             icon: Icons.minus
-                            tip: "Smaller (Ctrl+-)"
+                            tip: "Smaller"; command: "zoomOut"
                             enabled: root.app.iconSize > root.app.iconSizes[0]
                             onClicked: root.app.iconSize = root.app.steppedSize(root.app.iconSize, -1)
                         }
                         IconButton {
                             size: 36; iconSize: 18
                             icon: Icons.plus
-                            tip: "Bigger (Ctrl+=)"
+                            tip: "Bigger"; command: "zoomIn"
                             enabled: root.app.iconSize < root.app.iconSizes[root.app.iconSizes.length - 1]
                             onClicked: root.app.iconSize = root.app.steppedSize(root.app.iconSize, 1)
                         }
@@ -350,7 +351,7 @@ Popup {
                     first: true
                     icon: Icons.eye
                     title: "Show hidden files"
-                    subtitle: "Names starting with a dot · Ctrl+H"
+                    subtitle: "Names starting with a dot" + (Shortcuts.labels.hidden ? " · " + Shortcuts.labels.hidden : "")
                     onClicked: root.app.showHidden = !root.app.showHidden
                     Switch_ { checked: root.app.showHidden; onToggled: root.app.showHidden = !checked }
                 }
@@ -365,7 +366,7 @@ Popup {
                 Row_ {
                     icon: Icons.search
                     title: "Search in"
-                    subtitle: "Where a new search (Ctrl+F) starts"
+                    subtitle: "Where a new search starts"
                     Segmented {
                         options: [{ id: "folder", label: "This folder" }, { id: "tree", label: "Subfolders too" }]
                         value: root.app.searchDefaultScope
@@ -446,6 +447,17 @@ Popup {
                     Switch_ { checked: root.app.autoplay; onToggled: root.app.autoplay = !checked }
                 }
 
+                SectionLabel { text: "Keyboard" }
+                Row_ {
+                    first: true
+                    last: true
+                    icon: Icons.keyboard
+                    title: "Keyboard shortcuts"
+                    subtitle: "See and change the keys of every command"
+                    onClicked: root.shortcutsRequested()
+                    IconButton { size: 36; iconSize: 18; icon: Icons.chevron; tip: "Open"; onClicked: root.shortcutsRequested() }
+                }
+
                 SectionLabel { text: "Custom actions" }
                 Repeater {
                     model: Actions.list
@@ -456,7 +468,7 @@ Popup {
                         first: index === 0
                         icon: Icons[modelData.icon] || Icons.flash
                         title: modelData.name
-                        subtitle: modelData.command
+                        subtitle: (modelData.shortcut ? Shortcuts.pretty(modelData.shortcut) + " · " : "") + modelData.command
                         onClicked: root.editAction(modelData)
                         Row {
                             IconButton {
@@ -486,7 +498,7 @@ Popup {
                     last: true
                     icon: Icons.plus
                     title: "Add an action"
-                    subtitle: "Your own commands in the right-click menu and the command palette (Ctrl+K)"
+                    subtitle: "Your own commands in the right-click menu and the command palette, with a key of their own if you like"
                     onClicked: root.editAction(null)
                 }
 
@@ -519,14 +531,14 @@ Popup {
                     first: true
                     icon: Icons.sidebarLeft
                     title: "Sidebar"
-                    subtitle: "F9"
+                    subtitle: Shortcuts.labels.sidebar
                     onClicked: root.app.sidebarOpen = !root.app.sidebarOpen
                     Switch_ { checked: root.app.sidebarOpen; onToggled: root.app.sidebarOpen = !checked }
                 }
                 Row_ {
                     icon: Icons.sidePanel
                     title: "Details pane"
-                    subtitle: "Ctrl+I"
+                    subtitle: Shortcuts.labels.details
                     onClicked: root.app.previewOpen = !root.app.previewOpen
                     Switch_ { checked: root.app.previewOpen; onToggled: root.app.previewOpen = !checked }
                 }

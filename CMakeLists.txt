@@ -79,6 +79,8 @@ set(KANSIO_QML
     CommandPalette.qml
     MediaView.qml
     ActionDialog.qml
+    KeyChips.qml
+    ShortcutsDialog.qml
     TipM3.qml
     GitBadge.qml
     BigDialog.qml
@@ -107,6 +109,7 @@ qt_add_qml_module(kansio
         src/fileops.h src/fileops.cpp
         src/apps.h src/apps.cpp
         src/actions.h src/actions.cpp
+        src/shortcuts.h src/shortcuts.cpp
         src/git.h src/git.cpp
         src/diskscan.h src/diskscan.cpp
         src/compare.h src/compare.cpp

@@ -245,7 +245,8 @@ Popup {
                 Keys.onUpPressed: root.current = Math.max(0, root.current - 1)
                 Keys.onDownPressed: root.current = Math.min(root.results.length - 1, root.current + 1)
                 Keys.onPressed: (e) => {
-                    if (e.key === Qt.Key_PageDown) { root.current = Math.min(root.results.length - 1, root.current + 8); e.accepted = true }
+                    if (Shortcuts.matches("palette", e.key, e.modifiers)) { root.close(); e.accepted = true }
+                    else if (e.key === Qt.Key_PageDown) { root.current = Math.min(root.results.length - 1, root.current + 8); e.accepted = true }
                     else if (e.key === Qt.Key_PageUp) { root.current = Math.max(0, root.current - 8); e.accepted = true }
                     else if (e.key === Qt.Key_Tab) {
                         // On a folder path: complete it into the box, like a shell.

@@ -214,7 +214,7 @@ ApplicationWindow {
     // Keys belong to a dialog for as long as it's there, also one that opened as another closed:
     // a Delete meant for it must never reach the folder behind it.
     function dialogOpen() {
-        return [palette, quickLook, inputDialog, archivePass, permissionsDialog, settingsDialog, actionDialog, usageDialog,
+        return [palette, quickLook, inputDialog, archivePass, permissionsDialog, settingsDialog, shortcutsDialog, actionDialog, usageDialog,
                 duplicatesDialog, compareDialog, compressDialog, batchRename, connectDialog, serverLogin, serverQuestion, passwordDialog,
                 openWithDialog, conflictDialog, confirmDialog].some(d => d.visible)
     }
@@ -575,7 +575,7 @@ ApplicationWindow {
         ]
         if (d.mounted) {
             items.push({ label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", action: () => openTab(d.mountPoint, false) })
-            items.push({ label: "Open in terminal", icon: Icons.terminal, action: () => FileOps.openTerminal(d.mountPoint) })
+            items.push({ label: "Open in terminal", icon: Icons.terminal, shortcut: keyOf("terminal"), action: () => FileOps.openTerminal(d.mountPoint) })
             items.push(...toolEntries(d.mountPoint))
             items.push({ separator: true })
             items.push({ label: "Unmount", icon: Icons.eject, action: () => unmountDrive(id) })
@@ -742,9 +742,12 @@ ApplicationWindow {
         confirmDialog.icon = Icons[a.icon] || Icons.flash
     }
     // Menu entries for the actions that fit; the ones past the third are in a submenu.
+    // The key of a command, for menus
+    function keyOf(id) { return Shortcuts.labels[id] || "" }
     function actionEntries(paths, folder) {
         if (pickerMode) return []
         const all = Actions.forPaths(paths).map(a => ({ label: a.name, icon: Icons[a.icon] || Icons.flash,
+                                                        shortcut: Shortcuts.pretty(a.shortcut || ""),
                                                         action: () => runAction(a, paths, folder) }))
         if (!all.length) return []
         const shown = all.length <= 4 ? all : all.slice(0, 3).concat([
@@ -765,16 +768,16 @@ ApplicationWindow {
                     { label: "Empty Trash", icon: Icons.deleteForever, danger: true,
                       enabled: fileModel.count > 0, action: emptyTrash },
                     { separator: true },
-                    { label: "Select all", icon: Icons.selectAll, shortcut: "Ctrl+A", action: () => fileModel.selectAll() }
+                    { label: "Select all", icon: Icons.selectAll, shortcut: keyOf("selectAll"), action: () => fileModel.selectAll() }
                 ])
                 return
             }
             const n = selection().length
             contextMenu.openAt(p.x, p.y, [
                 { label: n === 1 ? "Restore" : "Restore " + n + " items", icon: Icons.undo, action: restoreSelection },
-                { label: "Copy", icon: Icons.copy, shortcut: "Ctrl+C", action: () => copySelection(false) },
+                { label: "Copy", icon: Icons.copy, shortcut: keyOf("copy"), action: () => copySelection(false) },
                 { separator: true },
-                { label: "Delete permanently", icon: Icons.deleteForever, shortcut: "Delete", danger: true,
+                { label: "Delete permanently", icon: Icons.deleteForever, shortcut: keyOf("trash"), danger: true,
                   action: deleteSelection }
             ])
             return
@@ -782,7 +785,7 @@ ApplicationWindow {
         if (index < 0 && fileModel.isRecent) {
             fileModel.clearSelection()
             contextMenu.openAt(p.x, p.y, [
-                { label: "Select all", icon: Icons.selectAll, shortcut: "Ctrl+A", action: () => fileModel.selectAll() },
+                { label: "Select all", icon: Icons.selectAll, shortcut: keyOf("selectAll"), action: () => fileModel.selectAll() },
                 { separator: true },
                 { label: "Clear recent files…", icon: Icons.deleteForever, danger: true,
                   enabled: fileModel.count > 0, action: clearRecent }
@@ -792,42 +795,42 @@ ApplicationWindow {
         if (index < 0) {
             fileModel.clearSelection()
             contextMenu.openAt(p.x, p.y, [
-                { label: "New folder", icon: Icons.newFolder, shortcut: "Ctrl+Shift+N", action: newFolder },
-                { label: "New file", icon: Icons.newFile, shortcut: "Ctrl+Alt+N", action: () => newFile("") },
+                { label: "New folder", icon: Icons.newFolder, shortcut: keyOf("newFolder"), action: newFolder },
+                { label: "New file", icon: Icons.newFile, shortcut: keyOf("newFile"), action: () => newFile("") },
                 ...FileOps.templates().map(t => ({ label: "New " + t.name, icon: Icons.newFile,
                                                    action: () => newFile(t.path) })),
-                { label: "Paste", icon: Icons.paste, shortcut: "Ctrl+V", enabled: FileOps.canPaste,
+                { label: "Paste", icon: Icons.paste, shortcut: keyOf("paste"), enabled: FileOps.canPaste,
                   action: () => pasteInto(fileModel.path) },
                 { separator: true },
                 ...actionEntries([fileModel.path], fileModel.path),
-                { label: "Open in terminal", icon: Icons.terminal, action: () => FileOps.openTerminal(fileModel.path) },
+                { label: "Open in terminal", icon: Icons.terminal, shortcut: keyOf("terminal"), action: () => FileOps.openTerminal(fileModel.path) },
                 { label: Fs.isBookmarked(fileModel.path) ? "Remove bookmark" : "Bookmark this folder",
-                  icon: Icons.bookmark, shortcut: "Ctrl+D", action: () => toggleBookmark(fileModel.path) },
-                { label: "Copy folder path", icon: Icons.link, action: () => Fs.copyText(fileModel.path) },
+                  icon: Icons.bookmark, shortcut: keyOf("bookmark"), action: () => toggleBookmark(fileModel.path) },
+                { label: "Copy folder path", icon: Icons.link, shortcut: keyOf("copyFolderPath"), action: () => Fs.copyText(fileModel.path) },
                 ...toolEntries(fileModel.path),
                 { separator: true },
                 ...(win.split ? [
                     { label: "Show on other side", icon: Icons.swapSides, enabled: win.otherModel !== null,
                       action: () => win.otherModel.navigate(fileModel.path) },
-                    { label: "Swap sides", icon: Icons.swapSides, action: () => currentTab.swapSides() },
-                    { label: win.comparing ? "Stop comparing" : "Compare sides", icon: Icons.compare, shortcut: "Shift+F3", action: toggleCompare },
-                    { label: "Close split view", icon: Icons.splitView, shortcut: "F3", action: toggleSplit },
+                    { label: "Swap sides", icon: Icons.swapSides, shortcut: keyOf("swapSides"), action: () => currentTab.swapSides() },
+                    { label: win.comparing ? "Stop comparing" : "Compare sides", icon: Icons.compare, shortcut: keyOf("compare"), action: toggleCompare },
+                    { label: "Close split view", icon: Icons.splitView, shortcut: keyOf("split"), action: toggleSplit },
                     { separator: true }
                 ] : [
-                    { label: "Split view", icon: Icons.splitView, shortcut: "F3", action: toggleSplit },
+                    { label: "Split view", icon: Icons.splitView, shortcut: keyOf("split"), action: toggleSplit },
                     { separator: true }
                 ]),
-                { label: "Select all", icon: Icons.selectAll, shortcut: "Ctrl+A", action: () => fileModel.selectAll() },
+                { label: "Select all", icon: Icons.selectAll, shortcut: keyOf("selectAll"), action: () => fileModel.selectAll() },
                 { label: win.thumbnails ? "Hide thumbnails" : "Show thumbnails", icon: Icons.fileImage,
                   action: () => win.thumbnails = !win.thumbnails },
                 { label: fileModel.showHidden ? "Hide hidden files" : "Show hidden files",
-                  icon: fileModel.showHidden ? Icons.eyeOff : Icons.eye, shortcut: "Ctrl+H",
+                  icon: fileModel.showHidden ? Icons.eyeOff : Icons.eye, shortcut: keyOf("hidden"),
                   action: () => win.showHidden = !win.showHidden },
                 { label: "Use this view everywhere", icon: Icons.grid, action: useViewEverywhere },
                 { separator: true },
-                { label: FileOps.canUndo ? FileOps.undoLabel : "Undo", icon: Icons.undo, shortcut: "Ctrl+Z",
+                { label: FileOps.canUndo ? FileOps.undoLabel : "Undo", icon: Icons.undo, shortcut: keyOf("undo"),
                   enabled: FileOps.canUndo, action: () => FileOps.undo() },
-                ...(FileOps.canRedo ? [{ label: FileOps.redoLabel, icon: Icons.redo, shortcut: "Ctrl+Shift+Z",
+                ...(FileOps.canRedo ? [{ label: FileOps.redoLabel, icon: Icons.redo, shortcut: keyOf("redo"),
                                          action: () => FileOps.redo() }] : [])
             ])
             return
@@ -841,56 +844,56 @@ ApplicationWindow {
         contextMenu.openAt(p.x, p.y, [
             { label: singleDir ? "Open" : def.name ? "Open with " + def.name
                                          : single ? "Open" : "Open " + paths.length + " items",
-              icon: singleDir ? Icons.folderOpen : Icons.openWith, shortcut: "Enter",
+              icon: singleDir ? Icons.folderOpen : Icons.openWith, shortcut: keyOf("open"),
               action: () => fileModel.activateSelection() },
             ...(fileModel.isGathered && single ? [{ label: "Open containing folder", icon: Icons.folderOpen,
                 action: () => { fileModel.navigate(it.location); fileModel.selectWhenReady([it.filePath], false) } }] : []),
             { label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", enabled: singleDir,
               action: () => openTab(it.filePath, false) },
-            { label: "Open with…", icon: Icons.fileApp, action: () => openWithDialog.show(paths) },
-            { label: "Quick look", icon: Icons.eye, shortcut: "Space", enabled: single,
+            { label: "Open with…", icon: Icons.fileApp, shortcut: keyOf("openWith"), action: () => openWithDialog.show(paths) },
+            { label: "Quick look", icon: Icons.eye, shortcut: keyOf("quickLook"), enabled: single,
               action: () => openQuickLook() },
-            { label: "Open in terminal", icon: Icons.terminal, enabled: singleDir,
+            { label: "Open in terminal", icon: Icons.terminal, shortcut: keyOf("terminal"), enabled: singleDir,
               action: () => FileOps.openTerminal(it.filePath) },
             { label: singleDir && Fs.isBookmarked(it.filePath) ? "Remove from bookmarks" : "Add to bookmarks",
               icon: Icons.bookmark, enabled: singleDir, action: () => toggleBookmark(it.filePath) },
             { separator: true },
-            { label: "Cut", icon: Icons.cut, shortcut: "Ctrl+X", action: () => copySelection(true) },
-            { label: "Copy", icon: Icons.copy, shortcut: "Ctrl+C", action: () => copySelection(false) },
+            { label: "Cut", icon: Icons.cut, shortcut: keyOf("cut"), action: () => copySelection(true) },
+            { label: "Copy", icon: Icons.copy, shortcut: keyOf("copy"), action: () => copySelection(false) },
             { label: "Paste into folder", icon: Icons.paste, enabled: singleDir && FileOps.canPaste,
               action: () => pasteInto(it.filePath) },
             ...(win.split ? [
-                { label: "Copy to other side", icon: Icons.copy, shortcut: "Shift+F5", enabled: win.otherIsFolder,
+                { label: "Copy to other side", icon: Icons.copy, shortcut: keyOf("copyOther"), enabled: win.otherIsFolder,
                   action: () => copyToOther(false) },
-                { label: "Move to other side", icon: Icons.fileMove, shortcut: "Shift+F6", enabled: win.otherIsFolder,
+                { label: "Move to other side", icon: Icons.fileMove, shortcut: keyOf("moveOther"), enabled: win.otherIsFolder,
                   action: () => copyToOther(true) }
             ] : []),
             { separator: true },
-            { label: single ? "Rename" : "Rename " + paths.length + " items…", icon: Icons.rename, shortcut: "F2",
+            { label: single ? "Rename" : "Rename " + paths.length + " items…", icon: Icons.rename, shortcut: keyOf("rename"),
               action: renameSelection },
             { separator: true },
             ...(paths.every(p => FileOps.isArchive(p)) ? [
                 { label: "Extract", icon: Icons.fileArchive, submenu: [
-                    { label: "Extract here", icon: Icons.fileArchive, action: () => extract(paths, false, false) },
-                    { label: single ? "Extract here and trash archive" : "Extract here and trash archives", icon: Icons.trash,
+                    { label: "Extract here", icon: Icons.fileArchive, shortcut: keyOf("extractHere"), action: () => extract(paths, false, false) },
+                    { label: single ? "Extract here and trash archive" : "Extract here and trash archives", icon: Icons.trash, shortcut: keyOf("extractTrash"),
                       action: () => extract(paths, false, true) },
                     { label: single ? "Extract to “" + it.name.replace(/(\.tar)?\.[^.]+$/, "") + "/”" : "Extract each to its own folder",
-                      icon: Icons.newFolder, action: () => extract(paths, true, false) }
+                      icon: Icons.newFolder, shortcut: keyOf("extractFolder"), action: () => extract(paths, true, false) }
                 ] }
             ] : []),
-            { label: "Compress…", icon: Icons.fileArchive,
+            { label: "Compress…", icon: Icons.fileArchive, shortcut: keyOf("compress"),
               action: () => compressDialog.show(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path) },
-            { label: single ? "Copy path" : "Copy paths", icon: Icons.link,
+            { label: single ? "Copy path" : "Copy paths", icon: Icons.link, shortcut: keyOf("copyPath"),
               action: () => Fs.copyText(paths.join("\n")) },
-            { label: "Permissions…", icon: Icons.locked, enabled: !fileModel.isTrash,
+            { label: "Permissions…", icon: Icons.locked, shortcut: keyOf("permissions"), enabled: !fileModel.isTrash,
               action: () => permissionsDialog.show(paths) },
             ...(singleDir ? toolEntries(it.filePath) : []),
             { separator: true },
             ...actionEntries(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path),
             ...(fileModel.isRecent ? [{ label: "Remove from Recent", icon: Icons.close,
                                         action: () => Fs.removeRecent(paths) }] : []),
-            { label: "Move to Trash", icon: Icons.trash, shortcut: "Delete", action: trashSelection },
-            { label: "Delete permanently", icon: Icons.deleteForever, shortcut: "Shift+Del", danger: true,
+            { label: "Move to Trash", icon: Icons.trash, shortcut: keyOf("trash"), action: trashSelection },
+            { label: "Delete permanently", icon: Icons.deleteForever, shortcut: keyOf("deleteForever"), danger: true,
               action: deleteSelection }
         ])
     }
@@ -953,83 +956,144 @@ ApplicationWindow {
     property string typeAhead: ""
     Timer { id: typeAheadReset; interval: 900; onTriggered: win.typeAhead = "" }
 
-    function handleKey(event) {
-        const v = win.currentView
-        const ctrl = event.modifiers & Qt.ControlModifier
-        const alt = event.modifiers & Qt.AltModifier
-
-        if (alt) {
-            if (event.key === Qt.Key_Left) fileModel.back()
-            else if (event.key === Qt.Key_Right) fileModel.forward()
-            else if (event.key === Qt.Key_Up) fileModel.up()
-            else if (event.key === Qt.Key_Home) fileModel.navigate(Fs.homePath)
-            else return
-            event.accepted = true
+    // Keys go to commands through Shortcuts, so all of them can be changed in Settings. What
+    // isn't here is run the way the command palette does it.
+    // The view or one of its items (the views pass focus on to the current one), but not a name
+    // that's being edited there.
+    readonly property bool filesFocused: !!currentView && currentView.activeFocus && !(activeFocusItem instanceof TextInput)
+    function runCommand(id) {
+        if (id.startsWith("tab")) {
+            const n = Number(id.slice(3))
+            if (n === 9) currentIndex = tabsModel.count - 1 // last, like browsers
+            else if (n <= tabsModel.count) currentIndex = n - 1
             return
         }
-        const shift = event.modifiers & Qt.ShiftModifier
-        if (ctrl && shift && event.key === Qt.Key_N) { newFolder(); event.accepted = true; return }
-        if (ctrl && shift && event.key === Qt.Key_Z) { FileOps.redo(); event.accepted = true; return }
-        if (ctrl && !shift) {
-            let handled = true
-            switch (event.key) {
-            case Qt.Key_C: copySelection(false); break
-            case Qt.Key_X: copySelection(true); break
-            case Qt.Key_V: pasteInto(fileModel.path); break
-            case Qt.Key_Z: FileOps.undo(); break
-            case Qt.Key_Y: FileOps.redo(); break
-            default: handled = false
-            }
-            if (handled) { event.accepted = true; return }
-        }
-        switch (event.key) {
-        case Qt.Key_Space:
-            if (!ctrl && !shift) { openQuickLook(); event.accepted = true; return }
-            break
-        case Qt.Key_F2:
-            renameSelection()
-            event.accepted = true
-            return
-        case Qt.Key_Delete:
-            if (shift || fileModel.isTrash) deleteSelection(); else trashSelection()
-            event.accepted = true
-            return
-        case Qt.Key_Menu: {
-            const i = v.currentIndex >= 0 ? v.currentIndex : fileModel.firstSelectedIndex()
-            const item = i >= 0 ? v.itemAtIndex(i) : null
-            if (item) {
-                if (!fileModel.isSelected(i)) fileModel.select(i, FileModel.Replace)
-                const p = item.mapToItem(null, item.width / 2, item.height / 2)
-                openContextMenu(i, p.x, p.y)
-            } else {
-                openContextMenu(-1, v.width / 2, v.height / 3)
-            }
-            event.accepted = true
-            return
-        }
-        case Qt.Key_Return:
-        case Qt.Key_Enter:
+        switch (id) {
+        case "open":
             // Picker: Enter with nothing selected takes this folder (folder pickers) or saves.
             if (pickerMode && (fileModel.selectionCount === 0 || pickKind !== "open")) pickAccept()
             else fileModel.activateSelection()
-            event.accepted = true
             return
-        case Qt.Key_Backspace:
-            fileModel.up()
-            event.accepted = true
+        case "quickLook": openQuickLook(); return
+        case "cut": copySelection(true); return
+        case "copy": copySelection(false); return
+        case "paste": pasteInto(fileModel.path); return
+        case "rename": renameSelection(); return
+        case "trash": if (fileModel.isTrash) deleteSelection(); else trashSelection(); return
+        case "deleteForever": deleteSelection(); return
+        case "undo": FileOps.undo(); return
+        case "redo": FileOps.redo(); return
+        case "selectAll": fileModel.selectAll(); return
+        case "newFolder": newFolder(); return
+        case "newFile": newFile(""); return
+        case "contextMenu": menuAtCurrent(); return
+        case "back": fileModel.back(); return
+        case "forward": fileModel.forward(); return
+        case "up": fileModel.up(); return
+        case "home": fileModel.navigate(Fs.homePath); return
+        case "location": pathBar.edit(); return
+        case "search": search.activate(); return
+        case "refresh": fileModel.refresh(); currentTab.filesChanged(); return
+        case "bookmark": if (!fileModel.isTrash && !fileModel.isRecent) toggleBookmark(fileModel.path); return
+        case "newTab": openTab(fileModel.path, true); return
+        case "closeTab": closeTab(currentIndex); return
+        case "reopenTab": reopenTab(); return
+        case "nextTab": cycleTab(1); return
+        case "prevTab": cycleTab(-1); return
+        case "split": toggleSplit(); return
+        case "switchSide": if (currentTab) currentTab.switchSide(); return
+        case "compare": toggleCompare(); return
+        case "copyOther": copyToOther(false); return
+        case "moveOther": copyToOther(true); return
+        case "grid": setView(fileModel.path, { mode: "grid" }); return
+        case "listView": setView(fileModel.path, { mode: "list" }); return
+        case "zoomIn": zoom(1); return
+        case "zoomOut": zoom(-1); return
+        case "zoomReset": zoom(0); return
+        case "hidden": showHidden = !showHidden; return
+        case "details": previewOpen = !previewOpen; return
+        case "sidebar": sidebarOpen = !sidebarOpen; return
+        case "palette": palette.show(); return
+        case "settings": settingsDialog.show(); return
+        case "quit": close(); return
+        }
+        const c = paletteCommands().find(x => x.id === id)
+        if (c) c.run()
+        else if (!/^(sort|group)\d/.test(id)) // those are missing when it's that way already
+            snackbar.show("“" + Array.from(Shortcuts.commands).find(x => x.id === id).label + "” doesn't work here", false, false)
+    }
+    function runActionKey(a) {
+        const sel = fileModel.selectedPaths()
+        const on = sel.length ? sel : [fileModel.path]
+        if (pickerMode || fileModel.isTrash || (!sel.length && fileModel.isGathered)
+                || !Actions.forPaths(on).some(x => x.id === a.id)) {
+            snackbar.show("“" + a.name + "” doesn't work on " + (sel.length ? "what's selected" : "this folder"), false, false)
             return
-        case Qt.Key_Escape:
+        }
+        runAction(a, on, fileModel.isGathered ? Fs.parent(on[0]) : fileModel.path)
+    }
+    function keyWorks(filesOnly, types) {
+        return (!filesOnly || filesFocused) && (!types || typeAhead === "")
+    }
+    // A fixed number of Shortcuts that take on whatever keys there are: ones made anew after a
+    // change would share their key with the old ones for a while, and then neither works
+    // (Qt 6.4). It's room for three keys per command.
+    Instantiator {
+        model: Shortcuts.commands.length * 3
+        delegate: Shortcut {
+            required property int index
+            readonly property var binding: Shortcuts.bindings[index] || null
+            sequence: binding ? binding.key : ""
+            enabled: binding !== null && win.keyWorks(binding.filesOnly, binding.types)
+            onActivated: win.runCommand(binding.id)
+        }
+    }
+    // Custom actions. A command's key wins, should one be in actions.json too.
+    readonly property var actionKeys: {
+        const taken = Array.from(Shortcuts.bindings).map(b => b.key)
+        return Array.from(Actions.list).filter(a => a.shortcut && !taken.includes(a.shortcut))
+    }
+    Instantiator {
+        model: 100
+        delegate: Shortcut {
+            required property int index
+            readonly property var action: win.actionKeys[index] || null
+            sequence: action ? action.shortcut : ""
+            enabled: action !== null && win.keyWorks(Shortcuts.filesOnly(sequence), Shortcuts.types(sequence))
+            onActivated: win.runActionKey(action)
+        }
+    }
+    Connections {
+        target: Shortcuts
+        function onMessage(text, isError) { snackbar.show(text, false, isError) }
+    }
+
+    function menuAtCurrent() {
+        const v = currentView
+        const i = v.currentIndex >= 0 ? v.currentIndex : fileModel.firstSelectedIndex()
+        const item = i >= 0 ? v.itemAtIndex(i) : null
+        if (item) {
+            if (!fileModel.isSelected(i)) fileModel.select(i, FileModel.Replace)
+            const p = item.mapToItem(null, item.width / 2, item.height / 2)
+            openContextMenu(i, p.x, p.y)
+        } else {
+            openContextMenu(-1, v.width / 2, v.height / 3)
+        }
+    }
+
+    // What no command took.
+    function handleKey(event) {
+        const v = win.currentView
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+        if (event.key === Qt.Key_Escape) {
             if (search.text.length) search.dismiss()
             else if (pickerMode && fileModel.selectionCount === 0) cancelPick()
             else fileModel.clearSelection()
             event.accepted = true
             return
-        case Qt.Key_A:
-            if (ctrl) { fileModel.selectAll(); event.accepted = true; return }
-            break
         }
         // Type-ahead: jump to the first entry starting with what you type.
-        if (!ctrl && event.text.length === 1 && event.text.trim().length === 1 && v) {
+        if (event.text.length === 1 && event.text.trim().length === 1 && v) {
             win.typeAhead += event.text
             typeAheadReset.restart()
             const from = win.typeAhead.length === 1 ? v.currentIndex + 1 : Math.max(0, v.currentIndex)
@@ -1052,18 +1116,18 @@ ApplicationWindow {
         const singleDir = n === 1 && first.isDir
         const here = fileModel.isGathered ? (n ? Fs.parent(sel[0]) : fileModel.path) : fileModel.path
         const c = []
-        const add = (id, label, icon, run, extra) => c.push(Object.assign({ id: id, label: label, icon: icon, run: run }, extra || {}))
+        const add = (id, label, icon, run, extra) => c.push(Object.assign({ id: id, label: label, icon: icon, run: run, shortcut: keyOf(id) }, extra || {}))
 
         // Selection
         if (n) {
             add("open", n === 1 ? "Open “" + first.name + "”" : "Open " + n + " items", singleDir ? Icons.folderOpen : Icons.openWith,
-                () => fileModel.activateSelection(), { shortcut: "Enter" })
+                () => fileModel.activateSelection())
             if (!trash) {
                 add("openWith", "Open with…", Icons.fileApp, () => openWithDialog.show(sel), { keywords: "application app" })
-                if (n === 1) add("quickLook", "Quick look", Icons.eye, openQuickLook, { shortcut: "Space", keywords: "preview" })
-                add("rename", n === 1 ? "Rename" : "Rename " + n + " items…", Icons.rename, renameSelection, { shortcut: "F2", keywords: "batch" })
-                add("cut", "Cut", Icons.cut, () => copySelection(true), { shortcut: "Ctrl+X" })
-                add("copy", "Copy", Icons.copy, () => copySelection(false), { shortcut: "Ctrl+C" })
+                if (n === 1) add("quickLook", "Quick look", Icons.eye, openQuickLook, { keywords: "preview" })
+                add("rename", n === 1 ? "Rename" : "Rename " + n + " items…", Icons.rename, renameSelection, { keywords: "batch" })
+                add("cut", "Cut", Icons.cut, () => copySelection(true))
+                add("copy", "Copy", Icons.copy, () => copySelection(false))
                 add("copyPath", n === 1 ? "Copy path" : "Copy paths", Icons.link, () => Fs.copyText(sel.join("\n")))
                 add("compress", "Compress…", Icons.fileArchive, () => compressDialog.show(sel, here), { keywords: "zip archive 7z tar" })
                 if (sel.every(p => FileOps.isArchive(p))) {
@@ -1075,14 +1139,14 @@ ApplicationWindow {
                 add("permissions", "Permissions…", Icons.locked, () => permissionsDialog.show(sel), { keywords: "chmod chown owner access" })
                 if (singleDir) add("openTab", "Open in new tab", Icons.newTab, () => openTab(first.filePath, false))
                 if (win.split && win.otherIsFolder) {
-                    add("copyOther", "Copy to other side", Icons.copy, () => copyToOther(false), { shortcut: "Shift+F5" })
-                    add("moveOther", "Move to other side", Icons.fileMove, () => copyToOther(true), { shortcut: "Shift+F6" })
+                    add("copyOther", "Copy to other side", Icons.copy, () => copyToOther(false))
+                    add("moveOther", "Move to other side", Icons.fileMove, () => copyToOther(true))
                 }
-                add("trash", "Move to Trash", Icons.trash, trashSelection, { shortcut: "Delete", keywords: "remove delete" })
+                add("trash", "Move to Trash", Icons.trash, trashSelection, { keywords: "remove delete" })
             } else {
                 add("restore", "Restore from Trash", Icons.undo, restoreSelection)
             }
-            add("deleteForever", "Delete permanently", Icons.deleteForever, deleteSelection, { shortcut: "Shift+Del", keywords: "remove" })
+            add("deleteForever", "Delete permanently", Icons.deleteForever, deleteSelection, { keywords: "remove" })
             add("clearSelection", "Clear selection", Icons.close, () => fileModel.clearSelection(), { shortcut: "Esc" })
         }
 
@@ -1090,7 +1154,8 @@ ApplicationWindow {
         if (!pickerMode && !trash && (n || !fileModel.isGathered)) {
             const on = n ? sel : [fileModel.path]
             for (const a of Actions.forPaths(on))
-                add("action:" + a.id, a.name, Icons[a.icon] || Icons.flash, () => runAction(a, on, here), { keywords: "custom action command" })
+                add("action:" + a.id, a.name, Icons[a.icon] || Icons.flash, () => runAction(a, on, here),
+                    { shortcut: Shortcuts.pretty(a.shortcut || ""), keywords: "custom action command" })
         }
         if (!pickerMode) add("newAction", "New custom action…", Icons.flash, () => actionDialog.show(), { keywords: "command script menu" })
 
@@ -1101,19 +1166,19 @@ ApplicationWindow {
             add("duplicates", "Find duplicates in “" + Fs.displayName(where) + "”", Icons.duplicates, () => duplicatesDialog.show(where), { keywords: "same copies identical space free" })
         }
         if (!trash && !fileModel.isGathered) {
-            add("newFolder", "New folder", Icons.newFolder, newFolder, { shortcut: "Ctrl+Shift+N", keywords: "create directory mkdir" })
-            add("newFile", "New file", Icons.newFile, () => newFile(""), { shortcut: "Ctrl+Alt+N", keywords: "create touch" })
+            add("newFolder", "New folder", Icons.newFolder, newFolder, { keywords: "create directory mkdir" })
+            add("newFile", "New file", Icons.newFile, () => newFile(""), { keywords: "create touch" })
             for (const t of FileOps.templates())
                 add("newTemplate:" + t.name, "New " + t.name, Icons.newFile, () => newFile(t.path), { keywords: "create template" })
-            if (FileOps.canPaste) add("paste", "Paste", Icons.paste, () => pasteInto(fileModel.path), { shortcut: "Ctrl+V" })
+            if (FileOps.canPaste) add("paste", "Paste", Icons.paste, () => pasteInto(fileModel.path))
             add("terminal", "Open in terminal", Icons.terminal, () => FileOps.openTerminal(fileModel.path), { keywords: "shell console" })
             add("bookmark", Fs.isBookmarked(fileModel.path) ? "Remove bookmark" : "Bookmark this folder", Icons.bookmark,
-                () => toggleBookmark(fileModel.path), { shortcut: "Ctrl+D", keywords: "favourite favorite" })
+                () => toggleBookmark(fileModel.path), { keywords: "favourite favorite" })
             add("copyFolderPath", "Copy folder path", Icons.link, () => Fs.copyText(fileModel.path))
         }
-        if (fileModel.count) add("selectAll", "Select all", Icons.selectAll, () => fileModel.selectAll(), { shortcut: "Ctrl+A" })
-        if (FileOps.canUndo) add("undo", FileOps.undoLabel, Icons.undo, () => FileOps.undo(), { shortcut: "Ctrl+Z" })
-        if (FileOps.canRedo) add("redo", FileOps.redoLabel, Icons.redo, () => FileOps.redo(), { shortcut: "Ctrl+Shift+Z" })
+        if (fileModel.count) add("selectAll", "Select all", Icons.selectAll, () => fileModel.selectAll())
+        if (FileOps.canUndo) add("undo", FileOps.undoLabel, Icons.undo, () => FileOps.undo())
+        if (FileOps.canRedo) add("redo", FileOps.redoLabel, Icons.redo, () => FileOps.redo())
         if (FileOps.jobs.count > 0) {
             add("pauseAll", "Pause everything that's running", Icons.pause, () => FileOps.setAllPaused(true), { keywords: "copy move jobs stop" })
             add("resumeAll", "Continue everything that's paused", Icons.play, () => FileOps.setAllPaused(false), { keywords: "copy move jobs resume" })
@@ -1125,50 +1190,50 @@ ApplicationWindow {
             add("clearRecent", "Clear recent files…", Icons.deleteForever, clearRecent, { keywords: "history forget" })
         }
         if (trash) add("emptyTrash", "Empty Trash", Icons.deleteForever, emptyTrash)
-        add("search", "Search", Icons.search, () => search.activate(), { shortcut: "Ctrl+F", keywords: "find" })
-        add("refresh", "Reload", Icons.refresh, () => fileModel.refresh(), { shortcut: "F5", keywords: "refresh" })
+        add("search", "Search", Icons.search, () => search.activate(), { keywords: "find" })
+        add("refresh", "Reload", Icons.refresh, () => fileModel.refresh(), { keywords: "refresh" })
 
         // Going places
-        add("back", "Back", Icons.back, () => fileModel.back(), { shortcut: "Alt+Left" })
-        add("forward", "Forward", Icons.forward, () => fileModel.forward(), { shortcut: "Alt+Right" })
-        add("up", "Up to the parent folder", Icons.up, () => fileModel.up(), { shortcut: "Alt+Up" })
-        add("home", "Go home", Icons.home, () => fileModel.navigate(Fs.homePath), { shortcut: "Alt+Home" })
-        add("location", "Type a location", Icons.pencil, () => pathBar.edit(), { shortcut: "Ctrl+L", keywords: "path address go to" })
+        add("back", "Back", Icons.back, () => fileModel.back())
+        add("forward", "Forward", Icons.forward, () => fileModel.forward())
+        add("up", "Up to the parent folder", Icons.up, () => fileModel.up())
+        add("home", "Go home", Icons.home, () => fileModel.navigate(Fs.homePath))
+        add("location", "Type a location", Icons.pencil, () => pathBar.edit(), { keywords: "path address go to" })
         if (Drives.canConnect) add("connect", "Connect to server…", Icons.lanConnect, () => connectDialog.show(),
                                    { keywords: "network smb sftp ssh ftp webdav nfs share samba nas" })
 
         // Tabs
-        add("newTab", "New tab", Icons.newTab, () => openTab(fileModel.path, true), { shortcut: "Ctrl+T" })
+        add("newTab", "New tab", Icons.newTab, () => openTab(fileModel.path, true))
         if (tabsModel.count > 1) {
-            add("closeTab", "Close tab", Icons.close, () => closeTab(currentIndex), { shortcut: "Ctrl+W" })
-            add("nextTab", "Next tab", Icons.forward, () => cycleTab(1), { shortcut: "Ctrl+Tab" })
-            add("prevTab", "Previous tab", Icons.back, () => cycleTab(-1), { shortcut: "Ctrl+Shift+Tab" })
+            add("closeTab", "Close tab", Icons.close, () => closeTab(currentIndex))
+            add("nextTab", "Next tab", Icons.forward, () => cycleTab(1))
+            add("prevTab", "Previous tab", Icons.back, () => cycleTab(-1))
         }
-        add("reopenTab", "Reopen closed tab", Icons.undo, reopenTab, { shortcut: "Ctrl+Shift+T" })
+        add("reopenTab", "Reopen closed tab", Icons.undo, reopenTab)
 
         // View
-        add("grid", "Grid view", Icons.grid, () => setView(fileModel.path, { mode: "grid" }), { shortcut: "Ctrl+1", keywords: "icons" })
-        add("listView", "List view", Icons.list, () => setView(fileModel.path, { mode: "list" }), { shortcut: "Ctrl+2", keywords: "details" })
-        add("zoomIn", "Zoom in", Icons.zoomIn, () => zoom(1), { shortcut: "Ctrl++", keywords: "bigger larger" })
-        add("zoomOut", "Zoom out", Icons.minus, () => zoom(-1), { shortcut: "Ctrl+-", keywords: "smaller" })
-        add("zoomReset", "Reset zoom", Icons.zoomIn, () => zoom(0), { shortcut: "Ctrl+0" })
+        add("grid", "Grid view", Icons.grid, () => setView(fileModel.path, { mode: "grid" }), { keywords: "icons" })
+        add("listView", "List view", Icons.list, () => setView(fileModel.path, { mode: "list" }), { keywords: "details" })
+        add("zoomIn", "Zoom in", Icons.zoomIn, () => zoom(1), { keywords: "bigger larger" })
+        add("zoomOut", "Zoom out", Icons.minus, () => zoom(-1), { keywords: "smaller" })
+        add("zoomReset", "Reset zoom", Icons.zoomIn, () => zoom(0))
         add("hidden", win.showHidden ? "Hide hidden files" : "Show hidden files", win.showHidden ? Icons.eyeOff : Icons.eye,
-            () => win.showHidden = !win.showHidden, { shortcut: "Ctrl+H", keywords: "dotfiles" })
+            () => win.showHidden = !win.showHidden, { keywords: "dotfiles" })
         add("thumbs", win.thumbnails ? "Hide thumbnails" : "Show thumbnails", Icons.fileImage,
             () => win.thumbnails = !win.thumbnails, { keywords: "previews pictures" })
         add("details", win.previewOpen ? "Hide details pane" : "Show details pane", Icons.sidePanel,
-            () => win.previewOpen = !win.previewOpen, { shortcut: "Ctrl+I", keywords: "info preview panel" })
+            () => win.previewOpen = !win.previewOpen, { keywords: "info preview panel" })
         add("viewEverywhere", "Use this view everywhere", Icons.grid, useViewEverywhere, { keywords: "default layout sort size all every folder" })
         if (remembersView(fileModel.path) && folderViews[fileModel.path])
             add("viewReset", "Reset this folder's view", Icons.undo, () => forgetView(fileModel.path), { keywords: "default layout sort size" })
         add("sidebar", win.sidebarOpen ? "Hide sidebar" : "Show sidebar", Icons.sidebarLeft,
-            () => win.sidebarOpen = !win.sidebarOpen, { shortcut: "F9", keywords: "places panel" })
-        add("split", win.split ? "Close split view" : "Split view", Icons.splitView, toggleSplit, { shortcut: "F3", keywords: "dual pane two" })
+            () => win.sidebarOpen = !win.sidebarOpen, { keywords: "places panel" })
+        add("split", win.split ? "Close split view" : "Split view", Icons.splitView, toggleSplit, { keywords: "dual pane two" })
         if (win.split) {
-            add("switchSide", "Switch to the other side", Icons.swapSides, () => currentTab.switchSide(), { shortcut: "F6" })
+            add("switchSide", "Switch to the other side", Icons.swapSides, () => currentTab.switchSide())
             add("swapSides", "Swap sides", Icons.swapSides, () => currentTab.swapSides())
             add("compare", win.comparing ? "Stop comparing the sides" : "Compare the sides", Icons.compare, toggleCompare,
-                { shortcut: "Shift+F3", keywords: "differences diff sync backup folders" })
+                { keywords: "differences diff sync backup folders" })
             if (win.comparing && !currentTab.compare.running && currentTab.compare.count > 0)
                 add("copyDiff", "Copy differences…", Icons.compare, () => compareDialog.show(currentTab.compare, currentTab.activeSide),
                     { keywords: "sync backup missing newer" })
@@ -1186,8 +1251,9 @@ ApplicationWindow {
                 add("group" + k, groupNames[k], Icons.sort, () => setView(fileModel.path, { groupBy: k }), { keywords: "group headings sections" })
 
         // Kansio
-        add("settings", "Settings", Icons.settings, () => settingsDialog.show(), { shortcut: "Ctrl+,", keywords: "preferences options theme" })
-        if (!pickerMode) add("quit", "Quit Kansio", Icons.close, () => win.close(), { shortcut: "Ctrl+Q", keywords: "exit close" })
+        add("settings", "Settings", Icons.settings, () => settingsDialog.show(), { keywords: "preferences options theme" })
+        add("shortcuts", "Keyboard shortcuts", Icons.keyboard, () => shortcutsDialog.show(), { keywords: "keys hotkeys bindings change" })
+        if (!pickerMode) add("quit", "Quit Kansio", Icons.close, () => win.close(), { keywords: "exit close" })
         return c
     }
 
@@ -1222,47 +1288,6 @@ ApplicationWindow {
         }
         onClosed: win.focusView()
     }
-    Shortcut { sequences: ["Ctrl+Shift+P", "Ctrl+K"]; onActivated: palette.opened ? palette.close() : palette.show() }
-
-    Shortcut { sequence: "Ctrl+L"; onActivated: pathBar.edit() }
-    Shortcut { sequence: "Ctrl+F"; onActivated: search.activate() }
-    Shortcut { sequence: "Ctrl+H"; onActivated: win.showHidden = !win.showHidden }
-    Shortcut { sequence: "Ctrl+Alt+N"; onActivated: win.newFile("") }
-    Shortcut { sequences: ["F5", "Ctrl+R"]; onActivated: { fileModel.refresh(); currentTab.filesChanged() } }
-    Shortcut { sequence: "Ctrl+1"; onActivated: win.setView(win.fileModel.path, { mode: "grid" }) }
-    Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: win.zoom(1) }
-    Shortcut { sequence: "Ctrl+-"; onActivated: win.zoom(-1) }
-    Shortcut { sequence: "Ctrl+0"; onActivated: win.zoom(0) }
-    Shortcut { sequence: "Ctrl+2"; onActivated: win.setView(win.fileModel.path, { mode: "list" }) }
-    Shortcut { sequence: "Alt+Left"; onActivated: fileModel.back() }
-    Shortcut { sequence: "Alt+Right"; onActivated: fileModel.forward() }
-    Shortcut { sequence: "Alt+Up"; onActivated: fileModel.up() }
-    Shortcut { sequence: "Alt+Home"; onActivated: fileModel.navigate(Fs.homePath) }
-    Shortcut { sequence: "Ctrl+Q"; onActivated: win.close() }
-    Shortcut { sequence: "Ctrl+W"; onActivated: win.closeTab(win.currentIndex) }
-    Shortcut { sequence: "Ctrl+T"; onActivated: win.openTab(win.fileModel.path, true) }
-    Shortcut { sequence: "Ctrl+Shift+T"; onActivated: win.reopenTab() }
-    Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; onActivated: win.cycleTab(1) }
-    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+PgUp"]; onActivated: win.cycleTab(-1) }
-    Shortcut { sequence: "Alt+1"; onActivated: if (tabsModel.count > 0) win.currentIndex = 0 }
-    Shortcut { sequence: "Alt+2"; onActivated: if (tabsModel.count > 1) win.currentIndex = 1 }
-    Shortcut { sequence: "Alt+3"; onActivated: if (tabsModel.count > 2) win.currentIndex = 2 }
-    Shortcut { sequence: "Alt+4"; onActivated: if (tabsModel.count > 3) win.currentIndex = 3 }
-    Shortcut { sequence: "Alt+5"; onActivated: if (tabsModel.count > 4) win.currentIndex = 4 }
-    Shortcut { sequence: "Alt+6"; onActivated: if (tabsModel.count > 5) win.currentIndex = 5 }
-    Shortcut { sequence: "Alt+7"; onActivated: if (tabsModel.count > 6) win.currentIndex = 6 }
-    Shortcut { sequence: "Alt+8"; onActivated: if (tabsModel.count > 7) win.currentIndex = 7 }
-    Shortcut { sequence: "Alt+9"; onActivated: win.currentIndex = tabsModel.count - 1 } // last, like browsers
-    Shortcut { sequence: "Ctrl+I"; onActivated: win.previewOpen = !win.previewOpen }
-    Shortcut { sequence: "F3"; onActivated: win.toggleSplit() }
-    Shortcut { sequence: "Shift+F3"; onActivated: win.toggleCompare() }
-    Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.opened ? settingsDialog.close() : settingsDialog.show() }
-    Shortcut { sequence: "F6"; onActivated: if (win.currentTab) win.currentTab.switchSide() }
-    Shortcut { sequence: "Shift+F5"; onActivated: win.copyToOther(false) }
-    Shortcut { sequence: "Shift+F6"; onActivated: win.copyToOther(true) }
-    Shortcut { sequence: "F9"; onActivated: win.sidebarOpen = !win.sidebarOpen }
-    Shortcut { sequence: "Ctrl+D"; onActivated: if (!win.fileModel.isTrash && !win.fileModel.isRecent) win.toggleBookmark(win.fileModel.path) }
-
     // Mouse back / forward buttons anywhere in the window.
     MouseArea {
         anchors.fill: parent
@@ -1301,7 +1326,7 @@ ApplicationWindow {
         onSystemMenu: (p, x, y) => contextMenu.openAt(x, y, [
             { label: "Open", icon: Icons.folderOpen, action: () => win.fileModel.navigate(p) },
             { label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", action: () => win.openTab(p, false) },
-            { label: "Open in terminal", icon: Icons.terminal, action: () => FileOps.openTerminal(p) },
+            { label: "Open in terminal", icon: Icons.terminal, shortcut: keyOf("terminal"), action: () => FileOps.openTerminal(p) },
             ...(win.pickerMode ? [] : [{ separator: true }, ...win.toolEntries(p)])
         ])
         onBookmarkMenu: (p, n, x, y) => win.openBookmarkMenu(p, n, x, y)
@@ -1365,12 +1390,13 @@ ApplicationWindow {
                 spacing: 2
                 IconButton {
                     icon: Icons.sidebarLeft
-                    tip: win.sidebarOpen ? "Hide sidebar (F9)" : "Show sidebar (F9)"
+                    tip: win.sidebarOpen ? "Hide sidebar" : "Show sidebar"
+                    command: "sidebar"
                     onClicked: win.sidebarOpen = !win.sidebarOpen
                 }
-                IconButton { icon: Icons.back; tip: "Back (Alt+←)"; enabled: fileModel.canGoBack; onClicked: fileModel.back() }
-                IconButton { icon: Icons.forward; tip: "Forward (Alt+→)"; enabled: fileModel.canGoForward; onClicked: fileModel.forward() }
-                IconButton { icon: Icons.up; tip: "Parent folder (Alt+↑)"; enabled: fileModel.canGoUp; onClicked: fileModel.up() }
+                IconButton { icon: Icons.back; tip: "Back"; command: "back"; enabled: fileModel.canGoBack; onClicked: fileModel.back() }
+                IconButton { icon: Icons.forward; tip: "Forward"; command: "forward"; enabled: fileModel.canGoForward; onClicked: fileModel.forward() }
+                IconButton { icon: Icons.up; tip: "Parent folder"; command: "up"; enabled: fileModel.canGoUp; onClicked: fileModel.up() }
             }
             PathBar {
                 id: pathBar
@@ -1415,13 +1441,13 @@ ApplicationWindow {
                         spacing: 2
                         IconButton {
                             size: 36; iconSize: 18
-                            icon: Icons.grid; tip: "Grid (Ctrl+1)"
+                            icon: Icons.grid; tip: "Grid"; command: "grid"
                             checked: win.view.mode === "grid"
                             onClicked: win.setView(win.fileModel.path, { mode: "grid" })
                         }
                         IconButton {
                             size: 36; iconSize: 18
-                            icon: Icons.list; tip: "List (Ctrl+2)"
+                            icon: Icons.list; tip: "List"; command: "listView"
                             checked: win.view.mode === "list"
                             onClicked: win.setView(win.fileModel.path, { mode: "list" })
                         }
@@ -1430,19 +1456,22 @@ ApplicationWindow {
 
                 IconButton {
                     icon: fileModel.showHidden ? Icons.eye : Icons.eyeOff
-                    tip: fileModel.showHidden ? "Hide hidden files (Ctrl+H)" : "Show hidden files (Ctrl+H)"
+                    tip: fileModel.showHidden ? "Hide hidden files" : "Show hidden files"
+                    command: "hidden"
                     checked: fileModel.showHidden
                     onClicked: win.showHidden = !win.showHidden
                 }
                 IconButton {
                     icon: Icons.splitView
-                    tip: win.split ? "Close split view (F3)" : "Split view (F3)"
+                    tip: win.split ? "Close split view" : "Split view"
+                    command: "split"
                     checked: win.split
                     onClicked: win.toggleSplit()
                 }
                 IconButton {
                     icon: Icons.sidePanel
-                    tip: win.previewOpen ? "Hide details (Ctrl+I)" : "Show details (Ctrl+I)"
+                    tip: win.previewOpen ? "Hide details" : "Show details"
+                    command: "details"
                     checked: win.previewOpen
                     onClicked: win.previewOpen = !win.previewOpen
                 }
@@ -1467,7 +1496,8 @@ ApplicationWindow {
                 }
                 IconButton {
                     icon: Icons.settings
-                    tip: "Settings (Ctrl+,)"
+                    tip: "Settings"
+                    command: "settings"
                     checked: settingsDialog.opened
                     onClicked: settingsDialog.show()
                 }
@@ -1713,7 +1743,15 @@ ApplicationWindow {
         id: settingsDialog
         app: win
         onEditAction: (a) => actionDialog.show(a)
+        onShortcutsRequested: shortcutsDialog.show()
         onClosed: win.focusView()
+    }
+    ShortcutsDialog {
+        id: shortcutsDialog
+        onClosed: win.focusView()
+        onResetAllRequested: confirmDialog.ask("Reset all shortcuts?", "Every command gets its default keys back. "
+            + "Custom actions keep theirs, unless a command needs the key.", "Reset",
+            () => { Shortcuts.resetAll(); dropClashes() })
     }
     ActionDialog {
         id: actionDialog

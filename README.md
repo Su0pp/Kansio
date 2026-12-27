@@ -66,8 +66,8 @@
 
 ### Custom actions
 - Your own commands in the right-click menu and the command palette, for the kinds of files you
-  choose. They run in the background with progress and cancel, as an app, or in a terminal. See
-  [Custom actions](#custom-actions-1)
+  choose, with a keyboard shortcut if you like. They run in the background with progress and
+  cancel, as an app, or in a terminal. See [Custom actions](#custom-actions-1)
 
 ### Git
 - In folders kept in git: the branch, commits to push and pull, and the number of changes in the
@@ -116,6 +116,7 @@
 - Lighter behaviour on phones and network shares, so they stay responsive
 
 ### Command palette
+- The keys of every command can be changed. See [Keyboard shortcuts](#keyboard-shortcuts)
 - Ctrl+Shift+P (or Ctrl+K) finds any action, place, bookmark, drive, recent server or file in the
   current folder by typing a few letters of it (`nwtb` finds "New tab"), with its shortcut shown
 - Type a path (`/etc`, `~/Mus`) to jump there, with Tab to complete folder names, or a server
@@ -246,6 +247,12 @@ Try the picker without the portal: `kansio --pick open|save|folder [--multiple] 
 
 ### Keyboard shortcuts
 
+These are the defaults. Change them in *Settings → Keyboard shortcuts* (or "Keyboard shortcuts" in the
+command palette), where you can also give keys to commands that have none, such as "Open in terminal",
+"Extract here" or "Group by date", and to your custom actions. A command can have several keys, and a
+key that's taken can be moved over. Changes are kept in `~/.config/kansio/shortcuts.json`.
+Arrow keys, Tab, Esc and the ones in Quick Look are fixed.
+
 | Key | Action |
 |---|---|
 | Enter / double-click | Open |
@@ -288,7 +295,7 @@ copy, Shift to move, or Ctrl+Shift to create links.
 ### Settings
 
 Settings (Ctrl+, or the gear button) covers colours, layout, icon size, thumbnails, hidden files,
-sort order, the default search scope, git status, custom actions, queueing and checking copies, the sidebar and details pane, reopening tabs, and drawing
+sort order, the default search scope, git status, keyboard shortcuts, custom actions, queueing and checking copies, the sidebar and details pane, reopening tabs, and drawing
 without the GPU (uses much less memory, slightly less smooth). Everything is stored in
 `~/.config/kansio/kansio.conf`.
 
@@ -355,6 +362,7 @@ The main window's class is `kansio`, file pickers are `kansio-picker`.
 | `src/drives.*`, `src/drives_gio.cpp` | UDisks2 drives; phones and shares through GVfs |
 | `src/apps.*` | Desktop entries, default apps, launching |
 | `src/actions.*` | Custom actions |
+| `src/shortcuts.*` | Which key does what |
 | `src/git.*` | Git status |
 | `src/diskscan.*` | Disk usage and duplicate finder |
 | `src/compare.*` | Comparing two folders |

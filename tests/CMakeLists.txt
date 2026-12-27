@@ -7,6 +7,7 @@ add_library(kansio-testable STATIC
     ${SRC}/fileops.h ${SRC}/fileops.cpp
     ${SRC}/apps.h ${SRC}/apps.cpp
     ${SRC}/actions.h ${SRC}/actions.cpp
+    ${SRC}/shortcuts.h ${SRC}/shortcuts.cpp
     ${SRC}/git.h ${SRC}/git.cpp
     ${SRC}/diskscan.h ${SRC}/diskscan.cpp
     ${SRC}/compare.h ${SRC}/compare.cpp
@@ -28,7 +29,7 @@ if(GIO_FOUND)
     target_compile_definitions(kansio-testable PUBLIC KANSIO_HAVE_GIO)
 endif()
 
-foreach(name fileops filemodel actions git diskscan compare)
+foreach(name fileops filemodel shortcuts actions git diskscan compare)
     add_executable(tst_${name} tst_${name}.cpp helpers.h)
     target_link_libraries(tst_${name} PRIVATE kansio-testable)
     add_test(NAME ${name} COMMAND tst_${name})
