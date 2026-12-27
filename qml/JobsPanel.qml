@@ -68,11 +68,12 @@ Column {
             required property double progress
             required property bool shown
             required property string jobState
+            required property string pace   // speed and time left
             readonly property bool waiting: jobState === "waiting"
             readonly property bool paused: jobState === "paused"
 
             width: root.width
-            height: shown ? 84 : 0
+            height: shown ? (pace.length ? 102 : 84) : 0
             opacity: shown ? 1 : 0
             visible: height > 0
             Behavior on height {
@@ -139,6 +140,15 @@ Column {
                         text: card.paused ? "Paused" + (card.detail && !card.detail.startsWith("Waiting for") ? "  ·  " + card.detail : "")
                                           : card.detail || "Preparing…"
                         elide: Text.ElideMiddle
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textSm
+                        color: Theme.textVariant
+                    }
+                    Text {
+                        visible: card.pace.length > 0
+                        width: parent.width
+                        text: card.pace
+                        elide: Text.ElideRight
                         font.family: Theme.font
                         font.pixelSize: Theme.textSm
                         color: Theme.textVariant

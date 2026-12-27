@@ -406,7 +406,7 @@ Popup {
                     last: true
                     icon: Icons.shieldCheck
                     title: "Check copies"
-                    subtitle: "Reads every copied file back from the drive and compares it with the original. Takes about twice as long"
+                    subtitle: "Reads every copied file back from the drive and compares it with the original. Takes about twice as long, except for instant copies, which share the original's data"
                     onClicked: root.app.verifyCopies = !root.app.verifyCopies
                     Switch_ { checked: root.app.verifyCopies; onToggled: root.app.verifyCopies = !checked }
                 }

@@ -22,6 +22,17 @@ struct TrashedItem {
 using PathPair = QPair<QString, QString>;
 
 // One file operation, executed on a worker thread.
+#ifdef KANSIO_TESTS
+// Lets the tests (tests/) make things happen that otherwise need bad luck or big files.
+namespace TestHooks {
+inline std::atomic<int> slowMs{0};           // wait after every MiB copied
+inline std::atomic<long long> bigJob{0};     // jobs this large take turns (0: as usual)
+inline std::atomic<bool> noClone{false};     // always copy the data
+inline std::atomic<bool> steady{false};      // as if to a USB drive
+inline QString damage;                       // copies of files with this name come out wrong
+}
+#endif
+
 class FileJob : public QObject
 {
     Q_OBJECT
@@ -115,6 +126,11 @@ private:
     bool copyEntry(const QString &src, QString dst, bool topLevel, QString *finalDst = nullptr,
                    bool replace = false);
     bool copyFile(const QString &src, const QString &dst);
+    // Lets the copy share the original's data (btrfs, XFS and the like): done at once, and it
+    // takes no space until one of them changes. False when these two can't.
+    static bool cloneFile(int from, int to);
+    // Bytes in `paths` that have to be copied for real, going by a trial with one file of each.
+    static qint64 bytesToCopy(const QStringList &paths, const QList<qint64> &sizes, const QString &dest);
     // Reads the copy from the drive again; `sums` has a hash for each MiB of the original.
     bool matches(const QString &dst, const QList<quint64> &sums, qint64 size, const QString &name);
     // For loops to call between steps: waits here while paused. True when cancelled.
@@ -142,6 +158,7 @@ private:
 
     qint64 m_totalBytes = 0, m_doneBytes = 0;
     qint64 m_checkedBytes = 0; // read back so far (verify)
+    bool m_steady = false;     // to a USB drive: see copyFile()
     int m_totalItems = 0, m_doneItems = 0;
     QElapsedTimer m_tick;
 };
@@ -153,7 +170,7 @@ class JobListModel : public QAbstractListModel
     QML_ANONYMOUS
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 public:
-    enum Roles { JobIdRole = Qt::UserRole + 1, KindRole, LabelRole, DetailRole, ProgressRole, ShownRole, StateRole };
+    enum Roles { JobIdRole = Qt::UserRole + 1, KindRole, LabelRole, DetailRole, ProgressRole, ShownRole, StateRole, PaceRole };
 
     struct Row {
         int id = 0;
@@ -162,6 +179,7 @@ public:
         bool shown = false;
         qint64 started = 0;
         QString state = QStringLiteral("running"); // or "waiting", "paused"
+        QString pace;           // "120 MB/s  ·  2 min left"
     };
 
     using QAbstractListModel::QAbstractListModel;
@@ -171,7 +189,7 @@ public:
     int count() const { return m_rows.size(); }
 
     void add(const Row &r);
-    void update(int id, const QString &detail, double progress);
+    void update(int id, const QString &detail, double progress, const QString &pace = {});
     void setState(int id, const QString &state);
     QString state(int id) const;
     QString label(int id) const;
@@ -301,6 +319,8 @@ public:
     void updateOutsideJob(int id, const QString &detail, double progress);
     void endOutsideJob(int id);
     static FileOps *instance();
+    // "120 MB/s  ·  2 min left" from the last few seconds' samples; empty while it's too early.
+    static QString paceText(const QList<std::pair<qint64, double>> &samples, double total);
 
 signals:
     void cancelRequested(int jobId);
@@ -333,6 +353,11 @@ private:
         int epoch = 0;
     };
     // A big job, waiting for its turn or having it.
+    struct Pace {
+        QList<std::pair<qint64, double>> samples; // time (ms), bytes done by then
+        qint64 shownAt = 0;
+        QString text;
+    };
     struct Turn {
         int id = 0;
         QStringList drives;
@@ -363,6 +388,7 @@ private:
     QList<bool> m_steps;               // undo (false) / redo (true) asked for meanwhile
     int m_epoch = 0;                   // counts new entries
     QList<Turn> m_turns;
+    QHash<int, Pace> m_pace;
     bool m_queue = true;
     bool m_verify = false;
     // Jobs may sit paused or waiting, so they don't take threads from the rest of the app.

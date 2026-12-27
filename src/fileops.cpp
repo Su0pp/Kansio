@@ -17,15 +17,20 @@
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QThread>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <archive.h>
 #include <archive_entry.h>
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <grp.h>
@@ -167,6 +172,7 @@ QString trashInfoFor(const QString &path)
 
 constexpr qint64 kBigJob = 64 << 20;
 constexpr qint64 kChunk = 1 << 20;
+constexpr qint64 kSteady = 16 << 20;
 
 // The physical drives behind a path: "nvme0n1" for any partition or encrypted volume on it,
 // or the share's name for a network folder.
@@ -197,6 +203,14 @@ QStringList drivesOf(const QString &path)
     }
     out.removeDuplicates();
     return out.isEmpty() ? QStringList{device} : out;
+}
+
+bool onUsb(const QString &path)
+{
+    for (const QString &d : drivesOf(path))
+        if (QFileInfo(QStringLiteral("/sys/class/block/") + d).canonicalFilePath().contains(QLatin1String("/usb")))
+            return true;
+    return false;
 }
 
 dev_t deviceOf(const QString &path)
@@ -302,7 +316,12 @@ bool FileJob::stopped()
 bool FileJob::takeTurn(qint64 bytes, const QStringList &paths)
 {
     // Small ones are over before a queue would make any sense.
-    if (!mayQueue || bytes < kBigJob)
+    qint64 big = kBigJob;
+#ifdef KANSIO_TESTS
+    if (TestHooks::bigJob > 0)
+        big = TestHooks::bigJob;
+#endif
+    if (!mayQueue || bytes < big)
         return !m_cancel;
     QStringList drives;
     for (const QString &p : paths) {
@@ -428,6 +447,57 @@ void FileJob::run()
 
 // ---------------------------------------------------------------- copy
 
+bool FileJob::cloneFile(int from, int to)
+{
+#ifdef KANSIO_TESTS
+    if (TestHooks::noClone)
+        return false;
+#endif
+    return ::ioctl(to, FICLONE, from) == 0;
+}
+
+qint64 FileJob::bytesToCopy(const QStringList &paths, const QList<qint64> &sizes, const QString &dest)
+{
+    qint64 bytes = 0;
+    QHash<dev_t, bool> known; // by the drive they're on
+    for (int i = 0; i < paths.size(); ++i) {
+        const dev_t dev = deviceOf(paths[i]);
+        auto it = known.constFind(dev);
+        if (it == known.constEnd()) {
+            // Any file with something in it will do for the trial.
+            QString sample;
+            if (!isRealDir(paths[i])) {
+                sample = paths[i];
+            } else {
+                QDirIterator dir(paths[i], QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
+                for (int n = 0; n < 2000 && dir.hasNext(); ++n) {
+                    dir.next();
+                    if (dir.fileInfo().size() > 0) {
+                        sample = dir.filePath();
+                        break;
+                    }
+                }
+            }
+            bool ok = false;
+            struct stat st;
+            if (!sample.isEmpty() && ::lstat(enc(sample).constData(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+                const int in = ::open(enc(sample).constData(), O_RDONLY | O_CLOEXEC);
+                // Has no name, so nothing is left behind whatever happens.
+                const int out = in < 0 ? -1 : ::open(enc(dest).constData(), O_TMPFILE | O_WRONLY | O_CLOEXEC, 0600);
+                ok = out >= 0 && cloneFile(in, out);
+                if (out >= 0)
+                    ::close(out);
+                if (in >= 0)
+                    ::close(in);
+                it = known.insert(dev, ok);
+            }
+        }
+        if (it == known.constEnd() || !*it)
+            bytes += sizes.value(i);
+    }
+    return bytes;
+}
+
 bool FileJob::copyFile(const QString &src, const QString &dst)
 {
     QFile in(src);
@@ -452,7 +522,15 @@ bool FileJob::copyFile(const QString &src, const QString &dst)
         QFile::remove(dst);
         return false;
     };
-    while (true) {
+    // The copy is the very same data on the drive then, so there's nothing to read back either.
+    const bool cloned = in.size() > 0 && cloneFile(in.handle(), out.handle());
+    if (cloned) {
+        m_doneBytes += in.size();
+        m_checkedBytes += in.size();
+        tick(name);
+    }
+    qint64 pushed = 0;
+    while (!cloned) {
         if (stopped())
             return giveUp({});
         const qint64 n = readFull(in, buf.data(), buf.size());
@@ -470,16 +548,31 @@ bool FileJob::copyFile(const QString &src, const QString &dst)
             sums << hash64(buf.constData(), size_t(n));
         size += n;
         m_doneBytes += n;
+        // Linux takes writes to a slow drive into memory at full speed and then stands still
+        // for a long time. Handing them on steadily keeps the speed and time left true, and
+        // little is unwritten at the end.
+        if (m_steady && size - pushed >= kSteady) {
+            if (pushed >= kSteady)
+                ::sync_file_range(out.handle(), pushed - kSteady, kSteady,
+                                  SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+            ::sync_file_range(out.handle(), pushed, kSteady, SYNC_FILE_RANGE_WRITE);
+            pushed += kSteady;
+        }
+#ifdef KANSIO_TESTS
+        if (TestHooks::slowMs > 0)
+            QThread::msleep(ulong(TestHooks::slowMs));
+#endif
         tick(name);
     }
-    if (verify) {
+    const bool check = verify && !cloned;
+    if (check) {
         // Onto the drive, and out of memory, so what's compared is what the drive has.
         if (::fdatasync(out.handle()) != 0)
             return giveUp(QStringLiteral("Couldn't write: ") + errnoText(errno));
         ::posix_fadvise(out.handle(), 0, 0, POSIX_FADV_DONTNEED);
     }
     out.close();
-    if (verify) {
+    if (check) {
         if (!matches(dst, sums, size, name)) {
             QFile::remove(dst);
             if (!m_cancel)
@@ -497,17 +590,17 @@ bool FileJob::copyFile(const QString &src, const QString &dst)
 
 bool FileJob::matches(const QString &dst, const QList<quint64> &sums, qint64 size, const QString &name)
 {
-    // For Kansio's own tests: damages the copies whose name it's given.
-    static const QString damage = qEnvironmentVariable("KANSIO_TEST_DAMAGE");
-    if (!damage.isEmpty() && name == damage) {
-        QFile f(dst);
-        if (f.open(QIODevice::ReadWrite) && f.seek(size / 2)) {
+#ifdef KANSIO_TESTS
+    if (!TestHooks::damage.isEmpty() && name == TestHooks::damage) {
+        QFile bad(dst);
+        if (bad.open(QIODevice::ReadWrite) && bad.seek(size / 2)) {
             char c = 0;
-            f.peek(&c, 1);
+            bad.peek(&c, 1);
             c = char(~c);
-            f.write(&c, 1);
+            bad.write(&c, 1);
         }
     }
+#endif
     QFile f(dst);
     if (!f.open(QIODevice::ReadOnly) || f.size() != size)
         return false;
@@ -626,13 +719,20 @@ bool FileJob::copyEntry(const QString &src, QString dst, bool topLevel, QString 
 
 void FileJob::runCopy()
 {
+    QList<qint64> sizes;
     for (const QString &s : sources) {
         const Size sz = measure(s);
+        sizes << sz.bytes;
         m_totalBytes += sz.bytes;
         m_totalItems += sz.items;
     }
-    if (!takeTurn(m_totalBytes, sources + QStringList{dest}))
+    // Instant copies don't need to wait for anybody.
+    if (!takeTurn(bytesToCopy(sources, sizes, dest), sources + QStringList{dest}))
         return;
+    m_steady = onUsb(dest);
+#ifdef KANSIO_TESTS
+    m_steady = m_steady || TestHooks::steady;
+#endif
     for (const QString &src : sources) {
         if (stopped())
             break;
@@ -723,16 +823,21 @@ void FileJob::runMove()
 {
     // Within a drive a move is only a rename; between drives it's a copy.
     const dev_t to = deviceOf(dest);
-    qint64 across = 0;
+    QStringList across;
+    QList<qint64> sizes;
     for (const QString &s : sources) {
         const Size sz = measure(s);
         m_totalBytes += sz.bytes;
         m_totalItems += sz.items;
-        if (deviceOf(s) != to)
-            across += sz.bytes;
+        if (deviceOf(s) != to) {
+            across << s;
+            sizes << sz.bytes;
+        }
     }
-    if (!takeTurn(across, sources + QStringList{dest}))
+    if (!takeTurn(bytesToCopy(across, sizes, dest), sources + QStringList{dest}))
         return;
+    if (!across.isEmpty())
+        m_steady = onUsb(dest);
     for (const QString &src : sources) {
         if (stopped())
             break;
@@ -1721,6 +1826,7 @@ QVariant JobListModel::data(const QModelIndex &index, int role) const
     case ProgressRole: return r.progress;
     case ShownRole: return r.shown;
     case StateRole: return r.state;
+    case PaceRole: return r.pace;
     }
     return {};
 }
@@ -1728,7 +1834,7 @@ QVariant JobListModel::data(const QModelIndex &index, int role) const
 QHash<int, QByteArray> JobListModel::roleNames() const
 {
     return {{JobIdRole, "jobId"}, {KindRole, "kind"}, {LabelRole, "label"},
-            {DetailRole, "detail"}, {ProgressRole, "progress"}, {ShownRole, "shown"}, {StateRole, "jobState"}};
+            {DetailRole, "detail"}, {ProgressRole, "progress"}, {ShownRole, "shown"}, {StateRole, "jobState"}, {PaceRole, "pace"}};
 }
 
 int JobListModel::indexOf(int id) const
@@ -1747,14 +1853,15 @@ void JobListModel::add(const Row &r)
     emit countChanged();
 }
 
-void JobListModel::update(int id, const QString &detail, double progress)
+void JobListModel::update(int id, const QString &detail, double progress, const QString &pace)
 {
     const int i = indexOf(id);
     if (i < 0)
         return;
     m_rows[i].detail = detail;
     m_rows[i].progress = progress;
-    emit dataChanged(index(i), index(i), {DetailRole, ProgressRole});
+    m_rows[i].pace = m_rows[i].state == QLatin1String("running") ? pace : QString();
+    emit dataChanged(index(i), index(i), {DetailRole, ProgressRole, PaceRole});
 }
 
 void JobListModel::setState(int id, const QString &state)
@@ -1763,7 +1870,8 @@ void JobListModel::setState(int id, const QString &state)
     if (i < 0 || m_rows[i].state == state)
         return;
     m_rows[i].state = state;
-    emit dataChanged(index(i), index(i), {StateRole});
+    m_rows[i].pace.clear();
+    emit dataChanged(index(i), index(i), {StateRole, PaceRole});
     emit countChanged();
 }
 
@@ -1967,22 +2075,43 @@ int FileOps::start(FileJob *job, const QString &label)
     return id;
 }
 
+namespace {
+QString shortSize(double v)
+{
+    if (v < 1000)
+        return QStringLiteral("%1 B").arg(int(v));
+    const char *u[] = {"kB", "MB", "GB", "TB"};
+    int i = -1;
+    while (v >= 1000 && i < 3) {
+        v /= 1000;
+        ++i;
+    }
+    return QStringLiteral("%1 %2").arg(QLocale::c().toString(v, 'f', v < 10 ? 1 : 0), QString::fromLatin1(u[i]));
+}
+} // namespace
+
 void FileOps::onProgress(int id, qint64 doneBytes, qint64 totalBytes, int doneItems, int totalItems,
                          const QString &current, double share)
 {
     double p = -1;
-    QString detail;
+    QString detail, pace;
     if (totalBytes > 0) {
+        // Reading back counts as work too.
+        const double total = double(totalBytes) * (share >= 0 ? 2 : 1);
+        const double done = share >= 0 ? share * total : double(doneBytes);
+        Pace &r = m_pace[id];
+        const qint64 now = m_clock.elapsed();
+        r.samples << std::pair{now, done};
+        while (r.samples.size() > 2 && now - r.samples[1].first > 6000)
+            r.samples.removeFirst();
+        // Numbers that change all the time can't be read.
+        if (now - r.shownAt >= 900) {
+            r.shownAt = now;
+            r.text = paceText(r.samples, total);
+        }
+        pace = r.text;
         p = double(doneBytes) / double(totalBytes);
-        const QLocale c = QLocale::c();
-        auto fmt = [&c](qint64 b) {
-            if (b < 1000) return QStringLiteral("%1 B").arg(b);
-            const char *u[] = {"kB", "MB", "GB", "TB"};
-            double v = b; int i = -1;
-            while (v >= 1000 && i < 3) { v /= 1000; ++i; }
-            return QStringLiteral("%1 %2").arg(c.toString(v, 'f', v < 10 ? 1 : 0), QString::fromLatin1(u[i]));
-        };
-        detail = QStringLiteral("%1 of %2").arg(fmt(doneBytes), fmt(totalBytes));
+        detail = QStringLiteral("%1 of %2").arg(shortSize(double(doneBytes)), shortSize(double(totalBytes)));
     } else if (totalItems > 0) {
         p = double(doneItems) / double(totalItems);
         detail = QStringLiteral("%1 of %2").arg(doneItems).arg(totalItems);
@@ -1991,7 +2120,32 @@ void FileOps::onProgress(int id, qint64 doneBytes, qint64 totalBytes, int doneIt
         detail = current + QStringLiteral("  ·  ") + detail;
     if (share >= 0)
         p = share;
-    m_jobs.update(id, detail, std::min(1.0, p));
+    m_jobs.update(id, detail, std::min(1.0, p), pace);
+}
+
+QString FileOps::paceText(const QList<std::pair<qint64, double>> &samples, double total)
+{
+    if (samples.size() < 2)
+        return {};
+    const double ms = double(samples.last().first - samples.first().first);
+    const double bytes = samples.last().second - samples.first().second;
+    if (ms < 1500 || bytes <= 0)
+        return {};
+    const double perSecond = bytes * 1000 / ms;
+    const double left = std::max(0.0, total - samples.last().second) / perSecond;
+    QString time;
+    if (left < 5) {
+        time = QStringLiteral("a few seconds left");
+    } else if (left < 55) {
+        time = QStringLiteral("%1 s left").arg(int(std::ceil(left / 5)) * 5);
+    } else {
+        const int min = int(std::lround(left / 60));
+        time = min < 60 ? QStringLiteral("%1 min left").arg(std::max(1, min))
+             : min < 24 * 60 ? min % 60 ? QStringLiteral("%1 h %2 min left").arg(min / 60).arg(min % 60)
+                                        : QStringLiteral("%1 h left").arg(min / 60)
+                             : QStringLiteral("more than a day left");
+    }
+    return shortSize(perSecond) + QStringLiteral("/s  ·  ") + time;
 }
 
 void FileOps::onFinished(int id)
@@ -2000,6 +2154,7 @@ void FileOps::onFinished(int id)
     if (!job)
         return;
     m_jobs.remove(id);
+    m_pace.remove(id);
     m_turns.removeIf([id](const Turn &t) { return t.id == id; });
     schedule();
     const bool wasHistory = m_history.contains(id);
@@ -2154,6 +2309,7 @@ void FileOps::setPaused(int jobId, bool on)
     FileJob *j = m_running.value(jobId);
     if (!j && !m_outside.contains(jobId))
         return;
+    m_pace.remove(jobId); // time spent paused says nothing about the speed
     m_jobs.setState(jobId, on ? QStringLiteral("paused") : QStringLiteral("running"));
     if (j)
         j->setPaused(on);

@@ -122,6 +122,13 @@ else()
     message(STATUS "gio-2.0 not found: phones and network shares won't be listed")
 endif()
 
+# cmake -DKANSIO_TESTS=ON, then: ctest --test-dir build --output-on-failure
+option(KANSIO_TESTS "Build the automatic tests" OFF)
+if(KANSIO_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
 include(GNUInstallDirs)
 install(TARGETS kansio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/kansio.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)

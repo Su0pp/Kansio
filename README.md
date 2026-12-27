@@ -36,7 +36,9 @@
 ### Files
 - Copy, cut, paste and drag and drop, interoperable with Nautilus, Dolphin, Thunar, browsers
   and chat apps
-- Background jobs with progress, pause and cancel; cancelling never leaves half-written files
+- Instant copies on btrfs, XFS and other drives that can share data between files: a copy on the same
+  drive takes no time, and no space until one of the two is changed
+- Background jobs with progress, speed, time left, pause and cancel; cancelling never leaves half-written files
 - Big copies on the same drive wait for each other, small ones go straight through, and a waiting one
   can be started by hand
 - Optional check after copying: every file is read back from the drive and compared, and a move
@@ -350,14 +352,27 @@ The main window's class is `kansio`, file pickers are `kansio-picker`.
 | `src/colorscheme.*` | Wallpaper colours |
 | `src/fshelper.*` | Places, bookmarks, paths, settings |
 | `qml/` | The interface; `Theme.qml` holds colours, shapes, fonts and motion |
+| `tests/` | Automatic tests |
 | `shaders/` | Colour correction for video, with the compiled version next to it |
 | `data/` | Desktop entry, icon, portal and service files |
 
 ## Contributing
 
 Bug reports and pull requests are welcome. Every push and pull request is built on Arch Linux
-(latest Qt) and Ubuntu 24.04 (Qt 6.4, the oldest supported) by GitHub Actions. `kansio --version`
+(latest Qt) and Ubuntu 24.04 (Qt 6.4, the oldest supported) by GitHub Actions, which also run the
+automatic tests. `kansio --version`
 shows the version you're running; please include it in bug reports.
+
+To run the tests yourself (they need Qt's Test module, which Arch has in `qt6-base`):
+
+```sh
+cmake -B build-tests -DKANSIO_TESTS=ON
+cmake --build build-tests -j$(nproc)
+ctest --test-dir build-tests --output-on-failure
+```
+
+They work in temporary folders and don't touch your files, Trash or settings. Set `KANSIO_TEST_COW`
+to a folder on btrfs or XFS to include instant copies if your temporary folder is on something else.
 
 ## License
 

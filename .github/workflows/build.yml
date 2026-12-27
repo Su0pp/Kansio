@@ -14,7 +14,7 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm --needed base-devel cmake git pkgconf \
-            qt6-base qt6-declarative libarchive glib2
+            qt6-base qt6-declarative libarchive glib2 7zip
       # actions/checkout can't fetch from SHA-256 repositories (this one is), so check out
       # with plain git, which handles both hash formats.
       - name: Check out
@@ -26,7 +26,7 @@ jobs:
           git checkout --quiet --detach "$GITHUB_SHA"
           git log --oneline -1
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DKANSIO_TESTS=ON
       - name: Build
         run: cmake --build build -j"$(nproc)"
       - name: Install into a staging folder
@@ -45,6 +45,9 @@ jobs:
         run: |
           ./build/kansio --version
           QT_QPA_PLATFORM=offscreen ./build/kansio --help
+      # Copying, undo, git status and so on, on temporary files. See tests/.
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure
 
   ubuntu:
     name: Ubuntu 24.04 (oldest supported Qt, 6.4)
@@ -54,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake g++ pkg-config \
-            qt6-base-dev qt6-declarative-dev libarchive-dev libglib2.0-dev
+            qt6-base-dev qt6-declarative-dev libarchive-dev libglib2.0-dev 7zip
       # actions/checkout can't fetch from SHA-256 repositories (this one is), so check out
       # with plain git, which handles both hash formats.
       - name: Check out
@@ -66,11 +69,24 @@ jobs:
           git checkout --quiet --detach "$GITHUB_SHA"
           git log --oneline -1
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKANSIO_TESTS=ON
       - name: Build
         run: cmake --build build -j"$(nproc)"
       - name: Smoke test
         run: ./build/kansio --version
+      - name: Make a btrfs drive for the instant copy test
+        run: |
+          sudo apt-get install -y --no-install-recommends btrfs-progs
+          truncate -s 1G /tmp/cow.img
+          mkfs.btrfs -q /tmp/cow.img
+          sudo mkdir -p /mnt/cow
+          sudo mount -o loop /tmp/cow.img /mnt/cow
+          sudo chmod 777 /mnt/cow
+      # Copying, undo, git status and so on, on temporary files. See tests/.
+      - name: Tests
+        env:
+          KANSIO_TEST_COW: /mnt/cow
+        run: ctest --test-dir build --output-on-failure
 
   no-gio:
     name: Build without GIO
