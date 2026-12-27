@@ -25,6 +25,7 @@
 #include <QTextList>
 #include <QTextTable>
 
+#include <algorithm>
 #include <unistd.h>
 
 FsHelper::FsHelper(QObject *parent)

@@ -16,6 +16,8 @@
 #include <QStandardPaths>
 #include <QTextStream>
 #include <QUrl>
+#include <functional>
+#include <algorithm>
 
 namespace {
 

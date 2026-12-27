@@ -11,6 +11,8 @@
 #include <QMap>
 #include <QMimeData>
 #include <QProcess>
+#include <climits>
+#include <cstdio>
 #include <dirent.h>
 #include <QRegularExpression>
 #include <QPointer>

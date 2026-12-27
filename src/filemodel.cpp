@@ -11,6 +11,7 @@
 #include "apps.h"
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
+#include <algorithm>
 
 namespace {
 

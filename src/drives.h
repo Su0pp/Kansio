@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QTimer>
 #include <QtQml/qqmlregistration.h>
+#include <functional>
 
 // Drives and partitions from UDisks2 (the service GNOME/KDE/Thunar use to mount
 // things without root). Lists removable media and non-system partitions,

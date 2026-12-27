@@ -20,6 +20,8 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <QSet>
 #include <QRegularExpression>
+#include <vector>
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <memory>

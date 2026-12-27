@@ -2,6 +2,7 @@
 #include "coverart.h"
 #include "thumbextra.h"
 #include "fshelper.h"
+#include <algorithm>
 #include <atomic>
 #include <memory>
 

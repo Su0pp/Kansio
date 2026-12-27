@@ -12,6 +12,7 @@
 #include <QStandardPaths>
 #include <QtConcurrent>
 
+#include <vector>
 #include <algorithm>
 #include <array>
 #include <cmath>

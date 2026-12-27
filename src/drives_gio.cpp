@@ -16,6 +16,7 @@
 // GIO's headers use `signals` as a struct member name; Qt defines it as a keyword.
 #pragma push_macro("signals")
 #undef signals
+#include <algorithm>
 #include <gio/gio.h>
 #pragma pop_macro("signals")
 

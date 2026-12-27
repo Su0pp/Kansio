@@ -17,6 +17,7 @@
 #include <QTimer>
 #include <QUuid>
 
+#include <algorithm>
 #include <csignal>
 #include <unistd.h>
 

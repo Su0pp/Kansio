@@ -10,6 +10,9 @@
 #include <QDBusPendingReply>
 #include <QDBusVariant>
 #include <QStorageInfo>
+#include <memory>
+#include <functional>
+#include <algorithm>
 
 namespace {
 

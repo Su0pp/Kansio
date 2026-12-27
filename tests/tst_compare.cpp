@@ -3,6 +3,7 @@
 #include "helpers.h"
 
 #include <fcntl.h>
+#include <unistd.h>
 
 // Comparing the two sides of split view, and copying the differences.
 class TestCompare : public QObject
