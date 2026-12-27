@@ -80,6 +80,8 @@ set(KANSIO_QML
     BigDialog.qml
     DiskUsageDialog.qml
     DuplicatesDialog.qml
+    CompareBar.qml
+    CompareDialog.qml
 )
 set(KANSIO_QML_PATHS "")
 foreach(f IN LISTS KANSIO_QML)
@@ -103,6 +105,7 @@ qt_add_qml_module(kansio
         src/actions.h src/actions.cpp
         src/git.h src/git.cpp
         src/diskscan.h src/diskscan.cpp
+        src/compare.h src/compare.cpp
         src/drives.h src/drives.cpp src/drives_gio.cpp
         src/fileinfo.h src/fileinfo.cpp
         src/checksum.h src/checksum.cpp

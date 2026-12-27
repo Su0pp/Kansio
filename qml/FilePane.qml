@@ -27,6 +27,7 @@ Item {
     property bool thumbnails: true
     property bool showHidden: false
     property bool gitStatus: false
+    property FolderCompare compare: null
     property string filter: ""
     // File picker (see FileModel)
     property bool pickMode: false
@@ -219,6 +220,7 @@ Item {
             iconSize: root.iconSize
             thumbnails: root.thumbnails
             git: gitInfo
+            compare: root.compare
             onZoomRequested: (st) => root.zoomRequested(st)
             onKeyFallback: (e) => root.keyFallback(e)
             onBackgroundClicked: folderModel.clearSelection()
@@ -235,6 +237,7 @@ Item {
             onSortPicked: (k, a) => root.sortEdited(k, a)
             thumbnails: root.thumbnails
             git: gitInfo
+            compare: root.compare
             onZoomRequested: (st) => root.zoomRequested(st)
             onKeyFallback: (e) => root.keyFallback(e)
             onBackgroundClicked: folderModel.clearSelection()

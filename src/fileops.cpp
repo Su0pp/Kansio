@@ -440,6 +440,8 @@ void FileJob::run()
     case Restore: runRestore(); break;
     case Extract: runExtract(); break;
     case Compress: runCompress(); break;
+    case Sync: runSync(); break;
+    case Swap: runTrash(); runRestore(); break;
     }
     tick(QString(), true);
     emit finished(id);
@@ -664,8 +666,14 @@ bool FileJob::copyEntry(const QString &src, QString dst, bool topLevel, QString 
             return false;
         }
         target.truncate(len);
-        if (replaceFile)
+        if (replaceFile && m_trashReplaced) {
+            TrashedItem old;
+            if (!trashOne(dst, old))
+                return false;
+            trashed << old;
+        } else if (replaceFile) {
             ::unlink(enc(dst).constData());
+        }
         if (::symlink(target.constData(), enc(dst).constData()) != 0) {
             addError(src, errnoText(errno));
             return false;
@@ -700,10 +708,21 @@ bool FileJob::copyEntry(const QString &src, QString dst, bool topLevel, QString 
             // never destroys the file being replaced.
             const QString tmp = dst + QStringLiteral(".kansio-part");
             ok = copyFile(src, tmp);
+            TrashedItem old;
+            const bool kept = ok && m_trashReplaced;
+            if (kept && !trashOne(dst, old)) {
+                QFile::remove(tmp);
+                ++m_doneItems;
+                return false;
+            }
             if (ok && ::rename(enc(tmp).constData(), enc(dst).constData()) != 0) {
                 addError(src, errnoText(errno));
                 QFile::remove(tmp);
                 ok = false;
+                if (kept && ::rename(enc(old.trashFile).constData(), enc(dst).constData()) == 0)
+                    ::unlink(enc(old.infoFile).constData());
+            } else if (kept) {
+                trashed << old;
             }
         } else {
             ok = copyFile(src, dst);
@@ -715,6 +734,70 @@ bool FileJob::copyEntry(const QString &src, QString dst, bool topLevel, QString 
     Q_UNUSED(topLevel)
     addError(src, QStringLiteral("Special files (sockets, devices) can't be copied"));
     return false;
+}
+
+void FileJob::runSync()
+{
+    // By the drive they go to: both directions can be in one job.
+    QHash<dev_t, QString> places;
+    QHash<dev_t, QStringList> from;
+    QHash<dev_t, QList<qint64>> sizes;
+    QStringList all = sources;
+    for (const PathPair &p : pairs) {
+        const Size sz = measure(p.first);
+        m_totalBytes += sz.bytes;
+        m_totalItems += sz.items;
+        const QString dir = QFileInfo(p.second).absolutePath();
+        const dev_t dev = deviceOf(dir);
+        places.insert(dev, dir);
+        from[dev] << p.first;
+        sizes[dev] << sz.bytes;
+    }
+    m_totalItems += int(sources.size());
+    qint64 bytes = 0;
+    QHash<dev_t, bool> usb;
+    for (auto it = places.cbegin(); it != places.cend(); ++it) {
+        bytes += bytesToCopy(from.value(it.key()), sizes.value(it.key()), it.value());
+        usb.insert(it.key(), onUsb(it.value()));
+        all << it.value() << from.value(it.key()).constFirst();
+    }
+    if (!takeTurn(bytes, all))
+        return;
+    m_trashReplaced = keepReplaced;
+    for (const PathPair &p : std::as_const(pairs)) {
+        if (stopped())
+            return;
+        const QString dir = QFileInfo(p.second).absolutePath();
+        const bool existed = lexists(p.second);
+        if (existed && (isRealDir(p.second) || isRealDir(p.first))) {
+            addError(p.second, QStringLiteral("There's something else with that name now"));
+            continue;
+        }
+        m_steady = usb.value(deviceOf(dir));
+        const qsizetype before = trashed.size();
+        const bool ok = copyEntry(p.first, p.second, true, nullptr, true);
+        // Undo takes away what's new, half-done folders too, and what the old version of which
+        // can come back for.
+        if (lexists(p.second) && (!existed || trashed.size() > before)) {
+            undoable << p.second;
+            created << p.second;
+        }
+        if (ok)
+            ++doneCount;
+        tick(QFileInfo(p.second).fileName(), true);
+    }
+    m_trashReplaced = false;
+    for (const QString &s : std::as_const(sources)) {
+        if (stopped())
+            return;
+        TrashedItem t;
+        if (trashOne(s, t)) {
+            trashed << t;
+            ++doneCount;
+        }
+        ++m_doneItems;
+        tick(QFileInfo(s).fileName());
+    }
 }
 
 void FileJob::runCopy()
@@ -1029,7 +1112,7 @@ void FileJob::runTrash()
 
 void FileJob::runRestore()
 {
-    m_totalItems = restoreItems.size();
+    m_totalItems += int(restoreItems.size());
     for (const TrashedItem &t : restoreItems) {
         if (stopped())
             break;
@@ -2054,7 +2137,8 @@ int FileOps::start(FileJob *job, const QString &label)
 {
     const int id = job->id;
     m_running.insert(id, job);
-    static const char *kinds[] = {"copy", "move", "move", "trash", "delete", "restore", "extract", "compress"};
+    static const char *kinds[] = {"copy", "move", "move", "trash", "delete", "restore", "extract", "compress",
+                                  "copy", "move"}; // as in FileJob::Kind
     JobListModel::Row row;
     row.id = id;
     row.kind = QString::fromLatin1(kinds[job->kind]);
@@ -2213,6 +2297,23 @@ void FileOps::onFinished(int id)
         if (job->recordUndo && !job->undoable.isEmpty())
             pushUndo({UndoEntry::Copy, QStringLiteral("compress"), job->undoable, {}, {}});
         break;
+    case FileJob::Sync: {
+        kind = QStringLiteral("copy");
+        if (!job->undoable.isEmpty() || !job->trashed.isEmpty())
+            pushUndo({UndoEntry::Swap, QStringLiteral("copying differences"), job->undoable, {}, job->trashed});
+        const int gone = int(std::count_if(job->trashed.cbegin(), job->trashed.cend(), [job](const TrashedItem &t) {
+            return job->sources.contains(t.original);
+        }));
+        if (n > 0 && job->errors.isEmpty() && !cancelled)
+            emit message((n > gone ? QStringLiteral("Copied %1").arg(itemsText(n - gone)) : QString())
+                             + (gone && n > gone ? QStringLiteral(", moved %1 to Trash").arg(itemsText(gone))
+                                : gone ? QStringLiteral("Moved %1 to Trash").arg(itemsText(gone)) : QString()),
+                         true, false);
+        break;
+    }
+    case FileJob::Swap:
+        kind = QStringLiteral("undo");
+        break;
     case FileJob::Restore:
         kind = QStringLiteral("restore");
         if (job->announce && n > 0 && job->errors.isEmpty())
@@ -2232,7 +2333,7 @@ void FileOps::onFinished(int id)
     } else if (cancelled) {
         emit message(n == 0 ? QStringLiteral("Cancelled")
                             : QStringLiteral("Cancelled — %1 done before stopping").arg(itemsText(n)),
-                     n > 0 && job->recordUndo && (job->kind == FileJob::Copy || job->kind == FileJob::Move),
+                     n > 0 && job->recordUndo && (job->kind == FileJob::Copy || job->kind == FileJob::Move || job->kind == FileJob::Sync),
                      false);
     }
 
@@ -2241,7 +2342,7 @@ void FileOps::onFinished(int id)
         dest = QFileInfo(job->created.first()).absolutePath();
     if (job->verifiedFiles > 0 && job->errors.isEmpty() && !cancelled)
         emit message(QStringLiteral("%1 %2 and checked: every file matches")
-                         .arg(job->kind == FileJob::Copy ? QStringLiteral("Copied") : QStringLiteral("Moved"), itemsText(n)),
+                         .arg(job->kind != FileJob::Move ? QStringLiteral("Copied") : QStringLiteral("Moved"), itemsText(n)),
                      job->recordUndo, false);
     emit jobDone(id, kind, dest, job->created);
     job->deleteLater();
@@ -2481,6 +2582,25 @@ void FileOps::cancel(int jobId)
         j->cancel();
     else if (m_outside.contains(jobId))
         emit cancelRequested(jobId);
+}
+
+int FileOps::copyDifferences(const QVariantList &pairs, const QStringList &extras, bool keepReplaced)
+{
+    auto *job = new FileJob(m_nextId++, FileJob::Sync, this);
+    for (const QVariant &v : pairs) {
+        const QStringList p = v.toStringList();
+        if (p.size() == 2)
+            job->pairs << PathPair(p[0], p[1]);
+    }
+    job->sources = extras;
+    job->keepReplaced = keepReplaced;
+    job->verify = m_verify;
+    if (job->pairs.isEmpty() && extras.isEmpty()) {
+        delete job;
+        return -1;
+    }
+    return start(job, job->pairs.isEmpty() ? QStringLiteral("Moving %1 to Trash").arg(itemsText(extras.size()))
+                                           : QStringLiteral("Copying %1").arg(itemsText(job->pairs.size())));
 }
 
 int FileOps::beginOutsideJob(const QString &label)
@@ -2765,6 +2885,11 @@ void FileOps::finishHistory(FileJob *job, const HistoryJob &h)
             e.pairs << (h.redo ? p : PathPair(p.second, p.first));
         any = !e.pairs.isEmpty();
         break;
+    case UndoEntry::Swap:
+        e.trashed = job->trashed;
+        e.paths = job->created;
+        any = !e.trashed.isEmpty() || !e.paths.isEmpty();
+        break;
     case UndoEntry::Trash:
         e.trashed = job->trashed;
         e.paths = job->created;
@@ -2857,6 +2982,13 @@ void FileOps::undoOne(UndoEntry e)
         startHistory(job, QStringLiteral("Moving %1 back").arg(itemsText(e.pairs.size())), e, false);
         return;
     }
+    case UndoEntry::Swap: {
+        auto *job = new FileJob(m_nextId++, FileJob::Swap, this);
+        job->sources = e.paths;
+        job->restoreItems = e.trashed;
+        startHistory(job, QStringLiteral("Undoing copy"), e, false);
+        return;
+    }
     case UndoEntry::Trash: {
         auto *job = new FileJob(m_nextId++, FileJob::Restore, this);
         job->restoreItems = e.trashed;
@@ -2940,6 +3072,13 @@ void FileOps::redoOne(const UndoEntry &e)
         job->pairs = e.pairs;
         job->dest = QFileInfo(e.pairs.first().second).absolutePath();
         startHistory(job, QStringLiteral("Moving %1 again").arg(itemsText(e.pairs.size())), e, true);
+        return;
+    }
+    case UndoEntry::Swap: {
+        auto *job = new FileJob(m_nextId++, FileJob::Swap, this);
+        job->sources = e.paths;
+        job->restoreItems = e.trashed;
+        startHistory(job, QStringLiteral("Copying again"), e, true);
         return;
     }
     case UndoEntry::Trash: {

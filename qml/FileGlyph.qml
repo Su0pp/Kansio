@@ -80,7 +80,7 @@ Item {
     Loader {
         id: badge
         active: root.gitState.length > 0
-        readonly property bool dot: root.folderLike && root.gitState !== "untracked" && root.gitState !== "conflict"
+        readonly property bool dot: Icons.gitDot(root.gitState, root.folderLike)
         // Whole pixels, or the circle and its letter blur
         x: Math.round(root.width - width + (dot ? 2 : 6))
         y: dot ? -2 : -6

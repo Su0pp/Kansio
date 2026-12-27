@@ -37,7 +37,9 @@ class FileJob : public QObject
 {
     Q_OBJECT
 public:
-    enum Kind { Copy, Move, MovePairs, Trash, Delete, Restore, Extract, Compress };
+    enum Kind { Copy, Move, MovePairs, Trash, Delete, Restore, Extract, Compress,
+                Sync,   // `pairs`: each to its exact place, replacing; then `sources` to the trash
+                Swap }; // `sources` to the trash, then `restoreItems` back
     // Conflict answers. Replace means "merge" when both sides are folders.
     enum Action { Ask = -1, Skip = 0, KeepBoth = 1, Replace = 2, CancelJob = 3 };
 
@@ -56,6 +58,7 @@ public:
     QString dest;
     QList<PathPair> pairs;           // MovePairs
     QList<TrashedItem> restoreItems; // Restore
+    bool keepReplaced = false;       // Sync: replaced files go to the trash
     bool recordUndo = true;
     bool mayQueue = true;    // big jobs wait for others that use the same drives
     bool verify = false;     // read copies back and compare them with the original
@@ -97,6 +100,7 @@ private:
     void runTrash();
     void runDelete();
     void runRestore();
+    void runSync();
     void runExtract();
     void runCompress();
     bool extractOne(const QString &archive);
@@ -158,6 +162,7 @@ private:
 
     qint64 m_totalBytes = 0, m_doneBytes = 0;
     qint64 m_checkedBytes = 0; // read back so far (verify)
+    bool m_trashReplaced = false; // see keepReplaced
     bool m_steady = false;     // to a USB drive: see copyFile()
     int m_totalItems = 0, m_doneItems = 0;
     QElapsedTimer m_tick;
@@ -319,6 +324,9 @@ public:
     void updateOutsideJob(int id, const QString &detail, double progress);
     void endOutsideJob(int id);
     static FileOps *instance();
+    // Copies files and folders to exact places: [[from, to]]. Files there are replaced (and kept
+    // in the trash with `keepReplaced`), `extras` go to the trash. All of it one step to undo.
+    Q_INVOKABLE int copyDifferences(const QVariantList &pairs, const QStringList &extras, bool keepReplaced);
     // "120 MB/s  ·  2 min left" from the last few seconds' samples; empty while it's too early.
     static QString paceText(const QList<std::pair<qint64, double>> &samples, double total);
 
@@ -338,7 +346,8 @@ signals:
 
 private:
     struct UndoEntry {
-        enum Type { Rename, NewFolder, NewFile, Copy, Move, Trash, Links } type;
+        enum Type { Rename, NewFolder, NewFile, Copy, Move, Trash, Links,
+                    Swap } type;    // undone and redone alike: `paths` go to the trash, `trashed` come back
         QString label;          // "copy": what "Undo copy" and "Redo copy" say
         QStringList paths = {};
         QList<PathPair> pairs = {};  // always (old place, new place); Links: (target, link)

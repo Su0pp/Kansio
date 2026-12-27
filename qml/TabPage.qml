@@ -42,6 +42,8 @@ Item {
     // A pane's folder, the split or the active side changed: time to save the session.
     signal layoutChanged
     signal filesPicked(var paths)
+    signal compareReviewRequested
+    signal message(string text)
 
     visible: current
 
@@ -62,6 +64,7 @@ Item {
     }
     // F3: open a second pane on the same folder, or close the other one.
     function toggleSplit() {
+        cmp.stop()
         if (split) {
             panesModel.remove(activeSide === 0 ? 1 : 0)
             activeSide = 0
@@ -79,10 +82,52 @@ Item {
     }
     function swapSides() {
         if (!split) return
+        const comparing = cmp.active, contents = cmp.contents, a = cmp.left, b = cmp.right
         panesModel.move(0, 1, 1)
         activeSide = activeSide === 0 ? 1 : 0
+        syncPanes()
+        if (comparing) cmp.start(b, a, contents, showHidden)
         layoutChanged()
     }
+    // ---- comparing the sides
+    readonly property alias compare: cmp
+    // Compares what the sides show now, or stops comparing.
+    function toggleCompare() {
+        if (cmp.active) { cmp.stop(); return }
+        startCompare(false)
+    }
+    function startCompare(contents) {
+        if (!split) return
+        const l = paneItems[0].model, r = paneItems[1].model
+        const error = l.isGathered || r.isGathered || l.isTrash || r.isTrash ? "Both sides have to show a folder"
+                                                                            : cmp.start(l.path, r.path, contents, showHidden)
+        if (error.length) message(error)
+    }
+    // Something was copied, trashed or undone.
+    function filesChanged() { if (cmp.active) recompare.restart() }
+    Timer { id: recompare; interval: 300; onTriggered: cmp.refresh() }
+    FolderCompare { id: cmp }
+    onShowHiddenChanged: if (cmp.active) cmp.start(cmp.left, cmp.right, cmp.contents, showHidden)
+    // Going into a folder on one side takes the other side along, if it has that folder.
+    function follow(pane) {
+        if (!cmp.active || !split) return
+        const other = paneItems[0] === pane ? paneItems[1] : paneItems[0]
+        const to = cmp.counterpart(pane.model.path)
+        if (to.length && other.model.path !== to && Fs.isDir(to)) other.model.navigate(to)
+    }
+    // Shows a difference on both sides, by its path inside the compared folders.
+    function reveal(rel) {
+        if (!cmp.active || !split) return
+        const roots = [cmp.left, cmp.right]
+        for (let i = 0; i < 2; ++i) {
+            const path = (roots[i] === "/" ? "" : roots[i]) + "/" + rel
+            let dir = Fs.parent(path)
+            while (!Fs.isDir(dir)) dir = Fs.parent(dir)
+            paneItems[i].model.navigate(dir)
+            if (Fs.exists(path)) paneItems[i].model.selectWhenReady([path], false)
+        }
+    }
+
     // What the session stores for this tab.
     function sessionEntry() {
         if (!split) return model ? model.path : initialPath
@@ -90,9 +135,23 @@ Item {
     }
     onActiveSideChanged: layoutChanged()
 
+    CompareBar {
+        id: compareBar
+        visible: cmp.active
+        compare: cmp
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
+        onReviewRequested: root.compareReviewRequested()
+        onContentsRequested: (on) => cmp.start(cmp.left, cmp.right, on, root.showHidden)
+        onRefreshRequested: cmp.refresh()
+        onStopRequested: { cmp.stop(); root.focusActive() }
+    }
     Row {
         id: row
         anchors.fill: parent
+        anchors.topMargin: cmp.active ? compareBar.height + 8 : 0
         spacing: 6
         Repeater {
             id: paneRep
@@ -113,6 +172,7 @@ Item {
                 thumbnails: root.thumbnails
                 showHidden: root.showHidden
                 gitStatus: root.gitStatus
+                compare: cmp
                 filter: active ? root.filter : ""
                 holdFocus: root.holdFocus
                 pickMode: root.pickMode
@@ -130,7 +190,7 @@ Item {
                 onSortEdited: (k, a) => root.sortEdited(k, a, pane.model.path)
                 Connections {
                     target: pane.model
-                    function onPathChanged() { root.layoutChanged() }
+                    function onPathChanged() { root.layoutChanged(); root.follow(pane) }
                 }
             }
         }

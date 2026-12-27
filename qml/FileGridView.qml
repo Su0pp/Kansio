@@ -164,6 +164,8 @@ GridView {
     property int iconSize: 64
     property bool thumbnails: true
     property GitStatus git: null
+    // While the sides of split view are compared, its marks take the place of git's.
+    property FolderCompare compare: null
     // Window coordinates; index -1 = empty space.
     signal contextMenuRequested(int index, real x, real y)
     signal renameError(string message)
@@ -396,7 +398,8 @@ GridView {
             }
         }
 
-        readonly property string gitState: view.git && view.git.inRepo && view.git.revision ? view.git.stateOf(filePath) : ""
+        readonly property string gitState: view.compare && view.compare.active ? (view.compare.revision ? view.compare.mark(filePath) : "")
+                                          : view.git && view.git.inRepo && view.git.revision ? view.git.stateOf(filePath) : ""
         readonly property string kind: Icons.kindOf(isDir, special, suffix, isExec, name)
         readonly property bool isCurrent: view.keyboardNav && view.activeFocus && view.currentIndex === index
 

@@ -28,6 +28,10 @@
 - Recent files page, sharing its list with GTK apps
 - Tabs with their own history, selection and scroll position, restored on the next start
 - Split view: two folders side by side per tab, with copy / move to the other side
+- Compare the sides (Shift+F3): marks what's only on one side, newer, older or different, in all
+  the folders below as well, by size and date or by contents. Then copy the differences one way or
+  both ways, after looking through the list. Replaced files are kept in the Trash, and all of it can
+  be undone in one step
 - Breadcrumb path bar you can also type into (`~` works), type-ahead to jump to a name
 - Sidebar with places, GTK bookmarks (shared with other apps, drag to reorder) and drives
 - Selection box, Ctrl/Shift-click, select all; live updates when files change on disk
@@ -265,6 +269,7 @@ Try the picker without the portal: `kansio --pick open|save|folder [--multiple] 
 | Ctrl+Tab, Ctrl+PgDn / Ctrl+Shift+Tab, Ctrl+PgUp | Next / previous tab |
 | Alt+1 … Alt+9 | Go to tab (9 = last) |
 | F3 / F6 | Split view / switch side |
+| Shift+F3 | Compare the sides of split view |
 | Shift+F5 / Shift+F6 | Copy / move to the other side |
 | F9 | Sidebar |
 | Ctrl+I | Details pane |
@@ -348,6 +353,7 @@ The main window's class is `kansio`, file pickers are `kansio-picker`.
 | `src/actions.*` | Custom actions |
 | `src/git.*` | Git status |
 | `src/diskscan.*` | Disk usage and duplicate finder |
+| `src/compare.*` | Comparing two folders |
 | `src/portal.*` | xdg-desktop-portal FileChooser backend |
 | `src/colorscheme.*` | Wallpaper colours |
 | `src/fshelper.*` | Places, bookmarks, paths, settings |

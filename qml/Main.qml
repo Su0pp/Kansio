@@ -193,7 +193,7 @@ ApplicationWindow {
     // a Delete meant for it must never reach the folder behind it.
     function dialogOpen() {
         return [palette, quickLook, inputDialog, archivePass, permissionsDialog, settingsDialog, actionDialog, usageDialog,
-                duplicatesDialog, compressDialog, batchRename, connectDialog, serverLogin, serverQuestion, passwordDialog,
+                duplicatesDialog, compareDialog, compressDialog, batchRename, connectDialog, serverLogin, serverQuestion, passwordDialog,
                 openWithDialog, conflictDialog, confirmDialog].some(d => d.visible)
     }
     onCurrentIndexChanged: {
@@ -439,6 +439,8 @@ ApplicationWindow {
     readonly property bool split: currentTab ? currentTab.split : false
     readonly property FileModel otherModel: currentTab ? currentTab.otherModel : null
     readonly property bool otherIsFolder: otherModel !== null && !otherModel.isTrash && !otherModel.isGathered
+    function toggleCompare() { if (split) currentTab.toggleCompare() }
+    readonly property bool comparing: currentTab !== null && currentTab.compare.active
     function toggleSplit() { if (currentTab) currentTab.toggleSplit() }
     function copyToOther(move) {
         if (!otherIsFolder) return
@@ -781,6 +783,7 @@ ApplicationWindow {
                     { label: "Show on other side", icon: Icons.swapSides, enabled: win.otherModel !== null,
                       action: () => win.otherModel.navigate(fileModel.path) },
                     { label: "Swap sides", icon: Icons.swapSides, action: () => currentTab.swapSides() },
+                    { label: win.comparing ? "Stop comparing" : "Compare sides", icon: Icons.compare, shortcut: "Shift+F3", action: toggleCompare },
                     { label: "Close split view", icon: Icons.splitView, shortcut: "F3", action: toggleSplit },
                     { separator: true }
                 ] : [
@@ -895,6 +898,7 @@ ApplicationWindow {
         function onJobDone(id, kind, dest, created) {
             if (kind === "trash") { usageDialog.checkGone(); duplicatesDialog.forget() }
             else if (kind === "restore") { usageDialog.rescan(); duplicatesDialog.rescan() }
+            for (let i = 0; i < tabRepeater.count; ++i) if (tabRepeater.itemAt(i)) tabRepeater.itemAt(i).filesChanged()
             sidebar.refreshTrash()
             if (win.fileModel.isSearch) { win.fileModel.pruneMissing(); return }
             if (win.fileModel.isRecent) { win.fileModel.refresh(); return }
@@ -1132,6 +1136,11 @@ ApplicationWindow {
         if (win.split) {
             add("switchSide", "Switch to the other side", Icons.swapSides, () => currentTab.switchSide(), { shortcut: "F6" })
             add("swapSides", "Swap sides", Icons.swapSides, () => currentTab.swapSides())
+            add("compare", win.comparing ? "Stop comparing the sides" : "Compare the sides", Icons.compare, toggleCompare,
+                { shortcut: "Shift+F3", keywords: "differences diff sync backup folders" })
+            if (win.comparing && !currentTab.compare.running && currentTab.compare.count > 0)
+                add("copyDiff", "Copy differences…", Icons.compare, () => compareDialog.show(currentTab.compare, currentTab.activeSide),
+                    { keywords: "sync backup missing newer" })
         }
         const sortNames = ["name", "size", "modified date", "type"]
         for (let k = 0; k < 4; ++k)
@@ -1184,7 +1193,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; onActivated: search.activate() }
     Shortcut { sequence: "Ctrl+H"; onActivated: win.showHidden = !win.showHidden }
     Shortcut { sequence: "Ctrl+Alt+N"; onActivated: win.newFile("") }
-    Shortcut { sequences: ["F5", "Ctrl+R"]; onActivated: fileModel.refresh() }
+    Shortcut { sequences: ["F5", "Ctrl+R"]; onActivated: { fileModel.refresh(); currentTab.filesChanged() } }
     Shortcut { sequence: "Ctrl+1"; onActivated: win.setView(win.fileModel.path, { mode: "grid" }) }
     Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: win.zoom(1) }
     Shortcut { sequence: "Ctrl+-"; onActivated: win.zoom(-1) }
@@ -1211,6 +1220,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+9"; onActivated: win.currentIndex = tabsModel.count - 1 } // last, like browsers
     Shortcut { sequence: "Ctrl+I"; onActivated: win.previewOpen = !win.previewOpen }
     Shortcut { sequence: "F3"; onActivated: win.toggleSplit() }
+    Shortcut { sequence: "Shift+F3"; onActivated: win.toggleCompare() }
     Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.opened ? settingsDialog.close() : settingsDialog.show() }
     Shortcut { sequence: "F6"; onActivated: if (win.currentTab) win.currentTab.switchSide() }
     Shortcut { sequence: "Shift+F5"; onActivated: win.copyToOther(false) }
@@ -1527,6 +1537,8 @@ ApplicationWindow {
                         onEmptyTrashRequested: win.emptyTrash()
                         onSortEdited: (k, a, path) => win.setView(path, { sortKey: k, sortAscending: a })
                         onLayoutChanged: win.saveSession()
+                        onCompareReviewRequested: compareDialog.show(compare, activeSide)
+                        onMessage: (text) => snackbar.show(text, false, true)
                     }
                 }
             }
@@ -1674,6 +1686,21 @@ ApplicationWindow {
         onShowRequested: (p) => { close(); win.showInFolder(p) }
         onOpenRequested: (p) => Apps.openWithDefaults([p])
         onTrashRequested: (p) => FileOps.trash([p])
+        onClosed: win.focusView()
+    }
+    CompareDialog {
+        id: compareDialog
+        keepReplaced: win.boolSetting("compare/keepReplaced", true)
+        onKeepReplacedChanged: Fs.setSetting("compare/keepReplaced", keepReplaced)
+        onShowRequested: (rel) => { close(); win.currentTab.reveal(rel) }
+        onCopyRequested: (plan, keep) => {
+            if (plan.pairs.length || plan.extras.length) FileOps.copyDifferences(plan.pairs, plan.extras, keep)
+            if (plan.skipped) {
+                snackbar.show((plan.skipped === 1 ? "1 item has" : plan.skipped + " items have") + " changed since the comparison, so "
+                              + (plan.skipped === 1 ? "it was" : "they were") + " left alone", false, true)
+                win.currentTab.filesChanged()
+            }
+        }
         onClosed: win.focusView()
     }
     DuplicatesDialog {

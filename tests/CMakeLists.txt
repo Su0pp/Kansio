@@ -9,6 +9,7 @@ add_library(kansio-testable STATIC
     ${SRC}/actions.h ${SRC}/actions.cpp
     ${SRC}/git.h ${SRC}/git.cpp
     ${SRC}/diskscan.h ${SRC}/diskscan.cpp
+    ${SRC}/compare.h ${SRC}/compare.cpp
     ${SRC}/drives.h ${SRC}/drives.cpp ${SRC}/drives_gio.cpp
     ${SRC}/fileinfo.h ${SRC}/fileinfo.cpp
     ${SRC}/checksum.h ${SRC}/checksum.cpp
@@ -27,7 +28,7 @@ if(GIO_FOUND)
     target_compile_definitions(kansio-testable PUBLIC KANSIO_HAVE_GIO)
 endif()
 
-foreach(name fileops actions git diskscan)
+foreach(name fileops actions git diskscan compare)
     add_executable(tst_${name} tst_${name}.cpp helpers.h)
     target_link_libraries(tst_${name} PRIVATE kansio-testable)
     add_test(NAME ${name} COMMAND tst_${name})

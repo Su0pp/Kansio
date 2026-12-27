@@ -68,6 +68,10 @@ QtObject {
     readonly property string selectAll:   g(0xF0486)
     readonly property string undo:        g(0xF054C)
     readonly property string redo:        g(0xF044E)
+    readonly property string compare:     g(0xF1492)
+    readonly property string arrowRight:  g(0xF0054)
+    readonly property string arrowLeft:   g(0xF004D)
+    readonly property string fileSearch:  g(0xF0C7C)
     readonly property string chart:       g(0xF012B)
     readonly property string duplicates:  g(0xF0191)
     readonly property string clock:       g(0xF0150)
@@ -81,13 +85,17 @@ QtObject {
     readonly property string checkOn:     g(0xF0132)
     readonly property string checkOff:    g(0xF0131)
 
-    // Git states (GitStatus.stateOf)
+    // Git states (GitStatus.stateOf) and how files compare (FolderCompare.mark)
     function gitLetter(s) {
-        return ({ modified: "M", staged: "M", added: "A", renamed: "R", untracked: "U", conflict: "!" })[s] || ""
+        return ({ modified: "M", staged: "M", added: "A", renamed: "R", untracked: "U", conflict: "!",
+                  only: "+", newer: "↑", older: "↓", differs: "≠" })[s] || ""
     }
     function gitColor(s) {
-        return s === "conflict" ? Theme.red : s === "modified" ? Theme.yellow : s === "untracked" || s === "new" ? Theme.cyan : Theme.green
+        return s === "conflict" ? Theme.red : ["modified", "differs", "inside"].includes(s) ? Theme.yellow
+             : ["untracked", "new", "newer"].includes(s) ? Theme.cyan : s === "older" ? Theme.textVariant : Theme.green
     }
+    // Folders with something going on inside get a dot instead of a letter.
+    function gitDot(s, isDir) { return isDir && !["untracked", "conflict", "only", "differs", "newer", "older"].includes(s) }
 
     // Places
     readonly property string home:        g(0xF10B5)

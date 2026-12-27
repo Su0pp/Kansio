@@ -154,6 +154,8 @@ ListView {
     }
     property bool thumbnails: true
     property GitStatus git: null
+    // While the sides of split view are compared, its marks take the place of git's.
+    property FolderCompare compare: null
     // Window coordinates; index -1 = empty space.
     signal contextMenuRequested(int index, real x, real y)
     signal renameError(string message)
@@ -487,7 +489,8 @@ ListView {
         required property string originalPath
         required property string location
 
-        readonly property string gitState: view.git && view.git.inRepo && view.git.revision ? view.git.stateOf(filePath) : ""
+        readonly property string gitState: view.compare && view.compare.active ? (view.compare.revision ? view.compare.mark(filePath) : "")
+                                          : view.git && view.git.inRepo && view.git.revision ? view.git.stateOf(filePath) : ""
         readonly property string kind: Icons.kindOf(isDir, special, suffix, isExec, name)
         readonly property bool isCurrent: view.keyboardNav && view.activeFocus && view.currentIndex === index
         // Entry animation. Uses a transform, so the view keeps full control of x/y.
@@ -588,7 +591,7 @@ ListView {
                     width: visible ? 14 : 0
                     horizontalAlignment: Text.AlignHCenter
                     // Folders: something inside changed
-                    text: row.isDir && row.gitState !== "untracked" && row.gitState !== "conflict" ? "●" : Icons.gitLetter(row.gitState)
+                    text: Icons.gitDot(row.gitState, row.isDir) ? "●" : Icons.gitLetter(row.gitState)
                     font.family: Theme.font
                     font.pixelSize: Theme.textSm
                     font.weight: Font.Bold
