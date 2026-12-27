@@ -14,21 +14,24 @@ Item {
     readonly property bool current: shown && active
     // Split view: show a header with this pane's folder and mark the active one.
     property bool split: false
-    // (path) => { mode, iconSize, sortKey, sortAscending }
+    // (path) => { mode, iconSize, sortKey, sortAscending, groupBy }
     property var viewFor
     // Follows the folder on screen, not the one still loading, so the old one doesn't
     // flip to the new one's layout for a moment.
     property string shownPath: initialPath
-    readonly property var folderView: viewFor ? viewFor(shownPath) : ({ mode: "grid", iconSize: 64, sortKey: 0, sortAscending: true })
+    readonly property var folderView: viewFor ? viewFor(shownPath) : ({ mode: "grid", iconSize: 64, sortKey: 0, sortAscending: true, groupBy: 0 })
     readonly property string viewMode: folderView.mode
     readonly property int iconSize: folderView.iconSize
     readonly property int sortKey: folderView.sortKey
     readonly property bool sortAscending: folderView.sortAscending
+    readonly property int groupBy: folderView.groupBy
     property bool thumbnails: true
     property bool showHidden: false
     property bool gitStatus: false
     property FolderCompare compare: null
     property string filter: ""
+    // Trash clean-up (0: off), for the note on the Trash page
+    property int trashDays: 0
     // File picker (see FileModel)
     property bool pickMode: false
     property var pickPatterns: []
@@ -100,6 +103,7 @@ Item {
     Binding { target: folderModel; property: "showHidden"; value: root.showHidden }
     Binding { target: folderModel; property: "sortKey"; value: root.sortKey }
     Binding { target: folderModel; property: "sortAscending"; value: root.sortAscending }
+    Binding { target: folderModel; property: "groupBy"; value: root.groupBy }
     Binding { target: folderModel; property: "filter"; value: root.filter }
     Binding { target: folderModel; property: "pickMode"; value: root.pickMode }
     Binding { target: folderModel; property: "pickPatterns"; value: root.pickPatterns }
@@ -182,6 +186,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 elide: Text.ElideRight
                 text: "Restore items with right-click, or Ctrl+Z right after deleting"
+                      + (root.trashDays > 0 ? ". After " + root.trashDays + " days they're deleted for good" : "")
                 font.family: Theme.font
                 font.pixelSize: Theme.textSm
                 color: Theme.textVariant
@@ -209,7 +214,7 @@ Item {
         anchors.bottom: parent.bottom
         anchors.top: trashBanner.visible ? trashBanner.bottom : header.bottom
         anchors.topMargin: root.split && !trashBanner.visible ? 6 : 0
-        sourceComponent: root.viewMode === "list" ? listComp : gridComp
+        sourceComponent: root.groupBy ? groupedComp : root.viewMode === "list" ? listComp : gridComp
         onLoaded: if (root.current) item.forceActiveFocus()
     }
 
@@ -234,6 +239,26 @@ Item {
         id: listComp
         FileListView {
             fm: folderModel
+            onSortPicked: (k, a) => root.sortEdited(k, a)
+            thumbnails: root.thumbnails
+            git: gitInfo
+            compare: root.compare
+            onZoomRequested: (st) => root.zoomRequested(st)
+            onKeyFallback: (e) => root.keyFallback(e)
+            onBackgroundClicked: folderModel.clearSelection()
+            onContextMenuRequested: (i, x, y) => root.contextMenu(i, x, y)
+            onRenameError: (msg) => root.renameError(msg)
+            onDropRequested: (urls, dest) => root.dropRequested(urls, dest)
+            onOpenInNewTab: (p) => root.openInNewTab(p)
+        }
+    }
+
+    Component {
+        id: groupedComp
+        GroupedView {
+            fm: folderModel
+            list: root.viewMode === "list"
+            iconSize: root.iconSize
             onSortPicked: (k, a) => root.sortEdited(k, a)
             thumbnails: root.thumbnails
             git: gitInfo

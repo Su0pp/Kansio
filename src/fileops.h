@@ -71,6 +71,8 @@ public:
     bool hideNames = true;   // compress, 7z with a password: encrypt the file names too
     bool forceFolder = false; // extract: always into a new folder
     bool needsPassphrase = false;
+    bool trashArchive = false; // extract: archives that came out fine go to the trash
+    int olderThan = 0;       // Delete: a clean-up of what's been in the trash for this many days
 
     // Results (read after finished())
     QStringList created;     // top-level paths that now exist because of this job
@@ -78,6 +80,7 @@ public:
     QList<PathPair> moved;   // (from, to) for Move / MovePairs
     QList<TrashedItem> trashed;
     QStringList errors;
+    QStringList left;        // extract: archives still to do when a passphrase was needed
     int doneCount = 0;
     int verifiedFiles = 0;
 
@@ -254,11 +257,17 @@ public:
     // Paths are items inside a trash "files" directory.
     Q_INVOKABLE int restore(const QStringList &trashPaths);
     Q_INVOKABLE int emptyTrash();
+    // Deletes what was put in the trash more than `days` days ago (0: nothing). Things
+    // without a readable deletion date stay.
+    Q_INVOKABLE int cleanTrash(int days);
+    Q_INVOKABLE int oldInTrash(int days) const { return int(olderInTrash(days).size()); }
+    static QStringList olderInTrash(int days);
 
     // Archives. Extract puts a single top-level item straight into destDir and
     // anything else into a new folder named after the archive.
+    // `trashArchive`: each archive goes to the trash once everything in it is out.
     Q_INVOKABLE int extract(const QStringList &archives, const QString &destDir, bool intoFolder,
-                            const QString &passphrase = QString());
+                            const QString &passphrase = QString(), bool trashArchive = false);
     Q_INVOKABLE int compress(const QStringList &paths, const QString &destDir, const QString &name,
                              const QString &format, const QString &passphrase = QString(),
                              bool hideNames = true);
@@ -341,7 +350,8 @@ signals:
     void jobDone(int jobId, const QString &kind, const QString &dest, const QStringList &created);
     void message(const QString &text, bool undoable, bool isError);
     // An archive is encrypted: ask for its passphrase, then call extract() again.
-    void passphraseNeeded(const QStringList &archives, const QString &destDir, bool intoFolder, bool retry);
+    void passphraseNeeded(const QStringList &archives, const QString &destDir, bool intoFolder, bool retry,
+                          bool trashArchive);
     void permissionsDone(int changed, const QStringList &needAdmin, const QString &error);
 
 private:

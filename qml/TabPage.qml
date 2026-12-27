@@ -21,6 +21,7 @@ Item {
     property bool pickMode: false
     property var pickPatterns: []
     property bool dirsOnly: false
+    property int trashDays: 0
 
     property var paneItems: []
     property int activeSide: 0
@@ -178,6 +179,7 @@ Item {
                 pickMode: root.pickMode
                 pickPatterns: root.pickPatterns
                 dirsOnly: root.dirsOnly
+                trashDays: root.trashDays
                 onFilesPicked: (paths) => root.filesPicked(paths)
                 onActivated: if (root.split && root.activeSide !== index) root.activeSide = index
                 onKeyFallback: (e) => root.keyFallback(e)

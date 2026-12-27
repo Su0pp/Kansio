@@ -7,8 +7,10 @@ Popup {
 
     property int sortKey: 0
     property bool ascending: true
+    property int groupBy: 0
     signal sortKeyPicked(int key)
     signal ascendingPicked(bool asc)
+    signal groupPicked(int by)
 
     padding: 8
     width: 220
@@ -81,19 +83,20 @@ Popup {
         }
     }
 
+    component Title: Text {
+        leftPadding: 12
+        topPadding: 4
+        bottomPadding: 6
+        font.family: Theme.font
+        font.pixelSize: 11
+        font.weight: Font.DemiBold
+        color: Theme.outline
+    }
+
     contentItem: Column {
         spacing: 2
 
-        Text {
-            text: "Sort by"
-            leftPadding: 12
-            topPadding: 4
-            bottomPadding: 6
-            font.family: Theme.font
-            font.pixelSize: 11
-            font.weight: Font.DemiBold
-            color: Theme.outline
-        }
+        Title { text: "Sort by" }
         Option { label: "Name"; glyph: Icons.sort; active: root.sortKey === 0; onPicked: root.sortKeyPicked(0) }
         Option { label: "Size"; glyph: Icons.sort; active: root.sortKey === 1; onPicked: root.sortKeyPicked(1) }
         Option { label: "Modified"; glyph: Icons.sort; active: root.sortKey === 2; onPicked: root.sortKeyPicked(2) }
@@ -104,5 +107,12 @@ Popup {
 
         Option { label: "Ascending"; glyph: Icons.sortAsc; active: root.ascending; onPicked: root.ascendingPicked(true) }
         Option { label: "Descending"; glyph: Icons.sortDesc; active: !root.ascending; onPicked: root.ascendingPicked(false) }
+
+        Rectangle { width: parent.width; height: 1; color: Theme.outlineVariant }
+
+        Title { text: "Group by" }
+        Option { label: "Nothing"; glyph: Icons.sort; active: root.groupBy === 0; onPicked: root.groupPicked(0) }
+        Option { label: "Date"; glyph: Icons.clock; active: root.groupBy === 1; onPicked: root.groupPicked(1) }
+        Option { label: "Type"; glyph: Icons.file; active: root.groupBy === 2; onPicked: root.groupPicked(2) }
     }
 }

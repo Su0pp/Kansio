@@ -2,6 +2,7 @@
 #include "fileops.h"
 #include "helpers.h"
 
+#include <QSignalSpy>
 #include <fcntl.h>
 #include <linux/fiemap.h>
 #include <linux/fs.h>
@@ -498,6 +499,121 @@ private slots:
         QCOMPARE(text(), QString());
         m_ops->cancel(id);
         QVERIFY(finished());
+    }
+
+    // ------------------------------------------------------------ extracting
+
+    void extractAndTrash()
+    {
+        m_ops->compress({a + "/dir"}, b, "arc", "zip");
+        QVERIFY(finished());
+        const QByteArray zip = contents(b + "/arc.zip");
+        m_ops->extract({b + "/arc.zip"}, b, false, {}, true);
+        QVERIFY(finished());
+        // One step: the archive comes back and what was in it goes away
+        backAndForth([&] { return same(b + "/dir/sub/y", a + "/dir/sub/y") && !there(b + "/arc.zip"); },
+                     [&] { return !there(b + "/dir") && contents(b + "/arc.zip") == zip; });
+    }
+    void extractKeepsTheArchive()
+    {
+        m_ops->compress({a + "/dir"}, b, "arc", "zip");
+        QVERIFY(finished());
+        m_ops->extract({b + "/arc.zip"}, b, false);
+        QVERIFY(finished());
+        QVERIFY(there(b + "/arc.zip") && there(b + "/dir/x"));
+    }
+    void brokenArchiveIsntTrashed()
+    {
+        sh(b, "head -c 300000 /dev/urandom > data && tar czf bad.tar.gz data && rm data && truncate -s 150000 bad.tar.gz");
+        put(b + "/none.zip", "not a zip");
+        m_ops->extract({b + "/bad.tar.gz", b + "/none.zip"}, b, false, {}, true);
+        QVERIFY(finished());
+        QVERIFY(m_error);
+        QVERIFY(there(b + "/bad.tar.gz") && there(b + "/none.zip"));
+        QVERIFY(!there(b + "/data"));
+    }
+    // Saying Skip to what's already there means nothing was extracted.
+    void skippedArchiveIsntTrashed()
+    {
+        m_ops->compress({a + "/one"}, b, "arc", "zip");
+        QVERIFY(finished());
+        put(b + "/one", "mine");
+        connect(m_ops.get(), &FileOps::conflict, this, [this](int id, const QVariantMap &) {
+            m_ops->resolveConflict(id, FileJob::Skip, false);
+        });
+        m_ops->extract({b + "/arc.zip"}, b, false, {}, true);
+        QVERIFY(finished());
+        QVERIFY(there(b + "/arc.zip"));
+        QCOMPARE(contents(b + "/one"), QByteArray("mine"));
+    }
+    // The second of three needs a password: the first is done and not extracted again,
+    // and what was asked for still holds after the password.
+    void extractAndTrashWithPassword()
+    {
+        m_ops->compress({a + "/one"}, b, "1", "zip");
+        QVERIFY(finished());
+        m_ops->compress({a + "/dir"}, b, "2", "zip", "secret");
+        QVERIFY(finished());
+        put(a + "/three", "3");
+        m_ops->compress({a + "/three"}, b, "3", "zip");
+        QVERIFY(finished());
+        QSignalSpy asked(m_ops.get(), &FileOps::passphraseNeeded);
+        m_ops->extract({b + "/1.zip", b + "/2.zip", b + "/3.zip"}, b, false, {}, true);
+        QVERIFY(finished());
+        QCOMPARE(asked.count(), 1);
+        const QStringList left = asked[0][0].toStringList();
+        QCOMPARE(left, QStringList({b + "/2.zip", b + "/3.zip"}));
+        QVERIFY(asked[0][4].toBool());
+        QVERIFY(!there(b + "/1.zip") && there(b + "/one"));
+        QVERIFY(there(b + "/2.zip"));
+        m_ops->extract(left, b, false, "secret", true);
+        QVERIFY(finished());
+        QVERIFY(there(b + "/dir/x") && there(b + "/three"));
+        QVERIFY(!there(b + "/2.zip") && !there(b + "/3.zip"));
+    }
+
+    // ------------------------------------------------------------ old things in the Trash
+
+    void cleanTrash()
+    {
+        const QString trash = QDir::homePath() + "/.local/share/Trash";
+        QDir(trash).removeRecursively();
+        auto add = [&](const QString &name, const QByteArray &date) {
+            put(trash + "/files/" + name, "12345");
+            put(trash + "/info/" + name + ".trashinfo", "[Trash Info]\nPath=/x/" + name.toUtf8() + "\n" + date);
+        };
+        auto ago = [](int days, int minutes = 0) {
+            return "DeletionDate=" + QDateTime::currentDateTime().addDays(-days).addSecs(-60 * minutes)
+                                         .toString("yyyy-MM-ddThh:mm:ss").toLatin1() + "\n";
+        };
+        QDir().mkpath(trash + "/files/folder/deep");
+        put(trash + "/files/folder/deep/f", "x");
+        put(trash + "/info/folder.trashinfo", "[Trash Info]\nPath=/x/folder\n" + ago(400));
+        add("old", ago(30, 5));
+        add("almost", ago(30, -5));
+        add("new", ago(0));
+        add("future", ago(-50));
+        add("no-date", "");
+        add("bad-date", "DeletionDate=whenever\n");
+        put(trash + "/files/no-info", "x");
+        // A link: it goes, what it leads to stays
+        put(a + "/precious", "p");
+        QVERIFY(QFile::link(a, trash + "/files/link"));
+        put(trash + "/info/link.trashinfo", "[Trash Info]\nPath=/x/link\n" + ago(31));
+
+        QCOMPARE(m_ops->cleanTrash(0), -1); // off
+        QCOMPARE(m_ops->oldInTrash(0), 0);
+        QCOMPARE(m_ops->oldInTrash(30), 3);
+        QVERIFY(m_ops->cleanTrash(30) > 0);
+        QVERIFY(finished());
+        QStringList left = QDir(trash + "/files").entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System);
+        QCOMPARE(left, QStringList({"almost", "bad-date", "future", "new", "no-date", "no-info"}));
+        QCOMPARE(QDir(trash + "/info").entryList(QDir::Files).size(), 5);
+        QCOMPARE(contents(a + "/precious"), QByteArray("p"));
+        QCOMPARE(m_ops->oldInTrash(30), 0);
+        QCOMPARE(m_ops->cleanTrash(30), -1); // nothing left to do
+        QVERIFY(!m_ops->canUndo());
+        QDir(trash).removeRecursively();
     }
 };
 

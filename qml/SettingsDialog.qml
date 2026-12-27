@@ -373,7 +373,6 @@ Popup {
                     }
                 }
                 Row_ {
-                    last: true
                     icon: root.app.sortAscending ? Icons.sortAsc : Icons.sortDesc
                     title: "Sort by"
                     subtitle: root.app.sortAscending ? "Ascending" : "Descending"
@@ -390,6 +389,17 @@ Popup {
                             tip: root.app.sortAscending ? "Ascending" : "Descending"
                             onClicked: root.app.sortAscending = !root.app.sortAscending
                         }
+                    }
+                }
+                Row_ {
+                    last: true
+                    icon: Icons.selectAll
+                    title: "Group by"
+                    subtitle: "With headings such as Today, Last week or Images"
+                    Segmented {
+                        options: [{ id: 0, label: "Nothing" }, { id: 1, label: "Date" }, { id: 2, label: "Type" }]
+                        value: root.app.groupBy
+                        onPicked: (id) => root.app.groupBy = id
                     }
                 }
 
@@ -409,6 +419,20 @@ Popup {
                     subtitle: "Reads every copied file back from the drive and compares it with the original. Takes about twice as long, except for instant copies, which share the original's data"
                     onClicked: root.app.verifyCopies = !root.app.verifyCopies
                     Switch_ { checked: root.app.verifyCopies; onToggled: root.app.verifyCopies = !checked }
+                }
+
+                SectionLabel { text: "Trash" }
+                Row_ {
+                    first: true
+                    last: true
+                    icon: Icons.deleteForever
+                    title: "Delete old things"
+                    subtitle: "For good, once they've been in the Trash for this long"
+                    Segmented {
+                        value: root.app.trashDays
+                        options: [{ id: 0, label: "Off" }, { id: 7, label: "7 days" }, { id: 30, label: "30 days" }, { id: 90, label: "90 days" }]
+                        onPicked: (v) => { if (v !== root.app.trashDays) root.app.setTrashDays(v) }
+                    }
                 }
 
                 SectionLabel { text: "Quick Look" }

@@ -46,9 +46,9 @@ ApplicationWindow {
 
     // ------------------------------------------------------------ a view per folder
 
-    // viewMode, iconSize, sortKey and sortAscending are the defaults. With "Remember each
+    // viewMode, iconSize, sortKey, sortAscending and groupBy are the defaults. With "Remember each
     // folder's view" on, changing any of them in a folder is kept for that folder only:
-    // { path: { mode, iconSize, sortKey, sortAscending } }, just the ones that were changed.
+    // { path: { mode, iconSize, sortKey, sortAscending, groupBy } }, just the ones that were changed.
     property bool perFolderView: boolSetting("view/perFolder", true)
     onPerFolderViewChanged: Fs.setSetting("view/perFolder", perFolderView)
     property var folderViews: {
@@ -56,7 +56,7 @@ ApplicationWindow {
     }
     function remembersView(path) { return !pickerMode && (perFolderView || path.startsWith("recent:")) }
     function viewFor(path) {
-        const v = { mode: viewMode, iconSize: iconSize, sortKey: sortKey, sortAscending: sortAscending }
+        const v = { mode: viewMode, iconSize: iconSize, sortKey: sortKey, sortAscending: sortAscending, groupBy: groupBy }
         // Newest first is what a recent list is for, whatever the default.
         if (path.startsWith("recent:")) { v.sortKey = 2; v.sortAscending = false }
         return remembersView(path) && folderViews[path] ? Object.assign(v, folderViews[path]) : v
@@ -68,6 +68,7 @@ ApplicationWindow {
             if (changes.iconSize !== undefined) iconSize = changes.iconSize
             if (changes.sortKey !== undefined) sortKey = changes.sortKey
             if (changes.sortAscending !== undefined) sortAscending = changes.sortAscending
+            if (changes.groupBy !== undefined) groupBy = changes.groupBy
             return
         }
         const all = Object.assign({}, folderViews)
@@ -92,7 +93,7 @@ ApplicationWindow {
         const go = () => {
             folderViews = {}
             Fs.setSetting("view/folders", "{}")
-            viewMode = v.mode; iconSize = v.iconSize
+            viewMode = v.mode; iconSize = v.iconSize; groupBy = v.groupBy
             if (!fileModel.isRecent) { sortKey = v.sortKey; sortAscending = v.sortAscending }
             snackbar.show("Every folder now uses this view", false, false)
         }
@@ -140,6 +141,8 @@ ApplicationWindow {
     onSortKeyChanged: Fs.setSetting("view/sortKey", sortKey)
     property bool sortAscending: boolSetting("view/sortAscending", true)
     onSortAscendingChanged: Fs.setSetting("view/sortAscending", sortAscending)
+    property int groupBy: intSetting("view/groupBy", 0)
+    onGroupByChanged: Fs.setSetting("view/groupBy", groupBy)
     property bool previewOpen: boolSetting("view/preview", false)
     onPreviewOpenChanged: if (!passing) Fs.setSetting("view/preview", previewOpen)
     property int previewWidth: intSetting("view/previewWidth", 320)
@@ -150,6 +153,25 @@ ApplicationWindow {
     onSoftwareRenderingChanged: Fs.setSetting("view/softwareRendering", softwareRendering)
     property bool autoplay: boolSetting("media/autoplay", true)
     onAutoplayChanged: Fs.setSetting("media/autoplay", autoplay)
+    // Things that have been in the Trash for this many days are deleted for good (0: never).
+    property int trashDays: intSetting("trash/days", 0)
+    onTrashDaysChanged: Fs.setSetting("trash/days", trashDays)
+    function setTrashDays(days) {
+        const n = FileOps.oldInTrash(days)
+        const go = () => { trashDays = days; FileOps.cleanTrash(days) }
+        if (n === 0) { trashDays = days; return }
+        confirmDialog.ask("Delete " + (n === 1 ? "1 item" : n + " items") + " from the Trash?",
+                          (n === 1 ? "It has" : "They have") + " been there for more than " + days
+                          + " days. From now on, things that get that old are deleted for good without asking.",
+                          "Delete", go)
+    }
+    Timer {
+        property bool ran: false
+        interval: ran ? 6 * 3600 * 1000 : 10 * 1000 // soon after the start, then now and then
+        repeat: true
+        running: win.trashDays > 0 && !win.pickerMode
+        onTriggered: { ran = true; FileOps.cleanTrash(win.trashDays) }
+    }
     property bool queueJobs: boolSetting("copy/queue", true)
     onQueueJobsChanged: Fs.setSetting("copy/queue", queueJobs)
     Binding { target: FileOps; property: "queueJobs"; value: win.queueJobs }
@@ -523,6 +545,10 @@ ApplicationWindow {
         FileOps.drop(list, dest, Fs.keyboardModifiers())
     }
 
+    function extract(archives, intoFolder, trashArchive) {
+        FileOps.extract(archives, fileModel.isGathered ? Fs.parent(archives[0]) : fileModel.path, intoFolder, "", trashArchive)
+    }
+
     // ------------------------------------------------------------ drives
 
     property string pendingDriveOpen: ""
@@ -655,7 +681,8 @@ ApplicationWindow {
         if (!v) return
         const cur = v.currentIndex >= 0 ? v.currentIndex : fileModel.firstSelectedIndex()
         const cols = win.view.mode === "grid" && v.columns ? v.columns : 1
-        const next = Math.max(0, Math.min(fileModel.count - 1, cur + dx + dy * cols))
+        const next = v.neighbour ? v.neighbour(cur, dx, dy)
+                                 : Math.max(0, Math.min(fileModel.count - 1, cur + dx + dy * cols))
         if (next === cur) return
         v.moveTo(next, null)
         quickLook.show(fileModel.get(next).filePath, next + 1, fileModel.count)
@@ -714,14 +741,14 @@ ApplicationWindow {
                           "On " + (paths.length === 1 ? "“" + Fs.fileName(paths[0]) + "”" : paths.length + " items") + ".", "Run", go)
         confirmDialog.icon = Icons[a.icon] || Icons.flash
     }
-    // Menu entries for the actions that fit; the ones past the third open as a menu of their own.
-    function actionEntries(paths, folder, x, y) {
+    // Menu entries for the actions that fit; the ones past the third are in a submenu.
+    function actionEntries(paths, folder) {
         if (pickerMode) return []
         const all = Actions.forPaths(paths).map(a => ({ label: a.name, icon: Icons[a.icon] || Icons.flash,
                                                         action: () => runAction(a, paths, folder) }))
         if (!all.length) return []
         const shown = all.length <= 4 ? all : all.slice(0, 3).concat([
-            { label: "More actions…", icon: Icons.flash, action: () => contextMenu.openAt(x, y, all.slice(3)) }])
+            { label: "More actions", icon: Icons.flash, submenu: all.slice(3) }])
         return [...shown, { separator: true }]
     }
     Connections {
@@ -772,7 +799,7 @@ ApplicationWindow {
                 { label: "Paste", icon: Icons.paste, shortcut: "Ctrl+V", enabled: FileOps.canPaste,
                   action: () => pasteInto(fileModel.path) },
                 { separator: true },
-                ...actionEntries([fileModel.path], fileModel.path, p.x, p.y),
+                ...actionEntries([fileModel.path], fileModel.path),
                 { label: "Open in terminal", icon: Icons.terminal, action: () => FileOps.openTerminal(fileModel.path) },
                 { label: Fs.isBookmarked(fileModel.path) ? "Remove bookmark" : "Bookmark this folder",
                   icon: Icons.bookmark, shortcut: "Ctrl+D", action: () => toggleBookmark(fileModel.path) },
@@ -843,11 +870,13 @@ ApplicationWindow {
               action: renameSelection },
             { separator: true },
             ...(paths.every(p => FileOps.isArchive(p)) ? [
-                { label: "Extract here", icon: Icons.fileArchive,
-                  action: () => FileOps.extract(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path, false) },
-                { label: single ? "Extract to “" + it.name.replace(/(\.tar)?\.[^.]+$/, "") + "/”" : "Extract each to its own folder",
-                  icon: Icons.newFolder,
-                  action: () => FileOps.extract(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path, true) }
+                { label: "Extract", icon: Icons.fileArchive, submenu: [
+                    { label: "Extract here", icon: Icons.fileArchive, action: () => extract(paths, false, false) },
+                    { label: single ? "Extract here and trash archive" : "Extract here and trash archives", icon: Icons.trash,
+                      action: () => extract(paths, false, true) },
+                    { label: single ? "Extract to “" + it.name.replace(/(\.tar)?\.[^.]+$/, "") + "/”" : "Extract each to its own folder",
+                      icon: Icons.newFolder, action: () => extract(paths, true, false) }
+                ] }
             ] : []),
             { label: "Compress…", icon: Icons.fileArchive,
               action: () => compressDialog.show(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path) },
@@ -857,7 +886,7 @@ ApplicationWindow {
               action: () => permissionsDialog.show(paths) },
             ...(singleDir ? toolEntries(it.filePath) : []),
             { separator: true },
-            ...actionEntries(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path, p.x, p.y),
+            ...actionEntries(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path),
             ...(fileModel.isRecent ? [{ label: "Remove from Recent", icon: Icons.close,
                                         action: () => Fs.removeRecent(paths) }] : []),
             { label: "Move to Trash", icon: Icons.trash, shortcut: "Delete", action: trashSelection },
@@ -889,8 +918,8 @@ ApplicationWindow {
             }
         }
         function onMessage(text, undoable, isError) { snackbar.show(text, undoable, isError) }
-        function onPassphraseNeeded(archives, dest, intoFolder, retry) {
-            win.pendingExtract = { archives: archives, dest: dest, intoFolder: intoFolder }
+        function onPassphraseNeeded(archives, dest, intoFolder, retry, trashArchive) {
+            win.pendingExtract = { archives: archives, dest: dest, intoFolder: intoFolder, trashArchive: trashArchive }
             archivePass.ask("archive", archives.length === 1 ? Fs.fileName(archives[0]) : archives.length + " archives", retry)
         }
         // An undo makes the snackbar's own Undo stale.
@@ -1038,8 +1067,10 @@ ApplicationWindow {
                 add("copyPath", n === 1 ? "Copy path" : "Copy paths", Icons.link, () => Fs.copyText(sel.join("\n")))
                 add("compress", "Compress…", Icons.fileArchive, () => compressDialog.show(sel, here), { keywords: "zip archive 7z tar" })
                 if (sel.every(p => FileOps.isArchive(p))) {
-                    add("extractHere", "Extract here", Icons.fileArchive, () => FileOps.extract(sel, here, false), { keywords: "unzip unpack" })
-                    add("extractFolder", "Extract to a folder", Icons.newFolder, () => FileOps.extract(sel, here, true), { keywords: "unzip unpack" })
+                    add("extractHere", "Extract here", Icons.fileArchive, () => extract(sel, false, false), { keywords: "unzip unpack" })
+                    add("extractTrash", n === 1 ? "Extract here and trash archive" : "Extract here and trash archives", Icons.fileArchive,
+                        () => extract(sel, false, true), { keywords: "unzip unpack delete remove" })
+                    add("extractFolder", "Extract to a folder", Icons.newFolder, () => extract(sel, true, false), { keywords: "unzip unpack" })
                 }
                 add("permissions", "Permissions…", Icons.locked, () => permissionsDialog.show(sel), { keywords: "chmod chown owner access" })
                 if (singleDir) add("openTab", "Open in new tab", Icons.newTab, () => openTab(first.filePath, false))
@@ -1149,6 +1180,10 @@ ApplicationWindow {
         add("sortDir", fileModel.sortAscending ? "Sort descending" : "Sort ascending",
             fileModel.sortAscending ? Icons.sortDesc : Icons.sortAsc,
             () => setView(fileModel.path, { sortAscending: !fileModel.sortAscending }), { keywords: "order reverse" })
+        const groupNames = ["Stop grouping", "Group by date", "Group by type"]
+        for (let k = 0; k < 3; ++k)
+            if (fileModel.groupBy !== k)
+                add("group" + k, groupNames[k], Icons.sort, () => setView(fileModel.path, { groupBy: k }), { keywords: "group headings sections" })
 
         // Kansio
         add("settings", "Settings", Icons.settings, () => settingsDialog.show(), { shortcut: "Ctrl+,", keywords: "preferences options theme" })
@@ -1414,7 +1449,7 @@ ApplicationWindow {
                 IconButton {
                     id: sortButton
                     icon: fileModel.sortAscending ? Icons.sortAsc : Icons.sortDesc
-                    tip: "Sort"
+                    tip: sortMenu.visible ? "" : "Sort and group"
                     checked: sortMenu.visible
                     onClicked: sortMenu.visible ? sortMenu.close() : sortMenu.open()
 
@@ -1426,6 +1461,8 @@ ApplicationWindow {
                         ascending: fileModel.sortAscending
                         onSortKeyPicked: (k) => win.setView(win.fileModel.path, { sortKey: k })
                         onAscendingPicked: (a) => win.setView(win.fileModel.path, { sortAscending: a })
+                        groupBy: fileModel.groupBy
+                        onGroupPicked: (g) => win.setView(win.fileModel.path, { groupBy: g })
                     }
                 }
                 IconButton {
@@ -1527,6 +1564,7 @@ ApplicationWindow {
                         pickMode: win.pickerMode
                         pickPatterns: win.pickPatterns
                         dirsOnly: win.pickFolder
+                        trashDays: win.trashDays
                         onFilesPicked: (paths) => win.filesPicked(paths)
                         onKeyFallback: (e) => win.handleKey(e)
                         onContextMenu: (i, x, y) => win.openContextMenu(i, x, y)
@@ -1662,7 +1700,7 @@ ApplicationWindow {
         promptText: "This archive is password protected."
         onAccepted: (id, pass) => {
             const x = win.pendingExtract
-            if (x) FileOps.extract(x.archives, x.dest, x.intoFolder, pass)
+            if (x) FileOps.extract(x.archives, x.dest, x.intoFolder, pass, x.trashArchive)
         }
         onClosed: win.focusView()
     }

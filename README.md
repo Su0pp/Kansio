@@ -23,7 +23,9 @@
 
 ### Browsing
 - Grid and list views with zoomable icons (48–256 px), sortable list columns, natural number order
-- Each folder remembers its own layout, icon size and sorting; one command makes the current view
+- Group by date (Today, Last week, Last month ...) or by type (Images, Documents, Archives ...), in
+  both views; click a heading to select everything under it
+- Each folder remembers its own layout, icon size, sorting and grouping; one command makes the current view
   the default for all of them
 - Recent files page, sharing its list with GTK apps
 - Tabs with their own history, selection and scroll position, restored on the next start
@@ -48,7 +50,8 @@
 - Optional check after copying: every file is read back from the drive and compared, and a move
   between drives only removes the original once its copy matches
 - "Already exists" dialog: replace, merge folders, keep both or skip, optionally for all
-- Trash that follows the freedesktop.org spec (per-drive trash folders, restore, empty)
+- Trash that follows the freedesktop.org spec (per-drive trash folders, restore, empty).
+  It can delete things for good once they've been there for 7, 30 or 90 days (off by default)
 - Inline and batch rename (find & replace with regex, numbering, change case) with a live preview
 - New file (with `~/Templates` support) and new folder
 - Undo and redo for copy, move, trash, rename, compress, extract, links, new file and new folder
@@ -57,7 +60,8 @@
   for items that need it
 - Archives: extract (zip, tar.*, 7z, rar, iso and more, password protected included) and
   compress (zip and 7z with an optional AES-256 password, tar.zst, tar.gz, tar.xz). Password-protected
-  7z, including hidden file names, goes through 7-Zip. Archives that try to write outside their
+  7z, including hidden file names, goes through 7-Zip. An archive can go to the Trash once
+  everything in it is out. Archives that try to write outside their
   folder are contained
 
 ### Custom actions

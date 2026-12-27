@@ -38,6 +38,10 @@ set(KANSIO_QML
     SearchPill.qml
     FileGridView.qml
     FileListView.qml
+    GroupedView.qml
+    GridCell.qml
+    ListRow.qml
+    ListHeader.qml
     FileGlyph.qml
     StatusPill.qml
     EmptyState.qml

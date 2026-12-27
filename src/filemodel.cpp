@@ -5,7 +5,10 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QDate>
 #include <QElapsedTimer>
+#include <QHash>
+#include <QLocale>
 #include <QRegularExpression>
 #include <QMimeDatabase>
 #include "apps.h"
@@ -192,6 +195,8 @@ FileModel::FileModel(QObject *parent)
     });
     m_pendingExpiry.setSingleShot(true);
     m_pendingExpiry.setInterval(4000);
+    m_midnight.setSingleShot(true);
+    connect(&m_midnight, &QTimer::timeout, this, &FileModel::mergeVisible);
     connect(&m_pendingExpiry, &QTimer::timeout, this, [this] { m_pendingSelect.clear(); });
 }
 
@@ -457,8 +462,109 @@ void FileModel::watch(const QString &path)
     }
 }
 
+// ---------------------------------------------------------------- groups
+
+namespace {
+
+const QSet<QString> &kindSet(const QString &kind)
+{
+    static const QHash<QString, QSet<QString>> kinds{
+        {"image", {"png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "tif", "tiff", "heic",
+                   "jxl", "ico", "xcf", "kra", "psd", "raw", "cr2", "nef", "arw", "dng"}},
+        {"audio", {"mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma", "alac", "aiff", "mka", "wv", "ape"}},
+        {"video", {"mp4", "mkv", "webm", "avi", "mov", "wmv", "flv", "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp"}},
+        {"document", {"pdf", "doc", "docx", "odt", "rtf", "txt", "md", "markdown", "epub", "xls", "xlsx",
+                      "ods", "csv", "ppt", "pptx", "odp", "tex", "org", "djvu"}},
+        {"archive", {"zip", "tar", "gz", "xz", "zst", "bz2", "7z", "rar", "tgz", "lz4", "iso", "deb", "rpm",
+                     "appimage", "flatpak", "jar", "cab"}},
+        {"code", {"c", "cc", "cpp", "cxx", "h", "hh", "hpp", "py", "js", "mjs", "ts", "tsx", "jsx", "rs",
+                  "go", "java", "kt", "lua", "qml", "sh", "bash", "zsh", "fish", "json", "jsonc", "yaml",
+                  "yml", "toml", "xml", "html", "htm", "css", "scss", "cmake", "nix", "zig", "rb", "php",
+                  "cs", "swift", "dart", "vue", "svelte", "conf", "ini", "kdl"}},
+    };
+    static const QSet<QString> none;
+    auto it = kinds.constFind(kind);
+    return it == kinds.constEnd() ? none : *it;
+}
+
+const QStringList &typeGroups()
+{
+    static const QStringList names{
+        QStringLiteral("Folders"), QStringLiteral("Images"), QStringLiteral("Videos"), QStringLiteral("Music"),
+        QStringLiteral("Documents"), QStringLiteral("Archives"), QStringLiteral("Code"), QStringLiteral("Apps"),
+        QStringLiteral("Fonts"), QStringLiteral("Other files")};
+    return names;
+}
+
+int typeGroup(const FileEntry &e)
+{
+    if (e.isDir)
+        return 0;
+    static const QHash<QString, int> bySuffix = [] {
+        QHash<QString, int> h;
+        // Later ones win: .ts is code before it's video, and packages are more than archives.
+        const char *kinds[] = {"image", "video", "audio", "document", "archive", "code"};
+        for (int i = 0; i < 6; ++i)
+            for (const QSet<QString> set = kindSet(QLatin1String(kinds[i])); const QString &x : set)
+                h[x] = i + 1;
+        for (const char *x : {"mobi", "azw3", "log", "rst", "tsv"})
+            h[QLatin1String(x)] = 4;
+        for (const char *x : {"img", "lzma", "txz", "tbz2", "cbz", "cbr"})
+            h[QLatin1String(x)] = 5;
+        for (const char *x : {"appimage", "exe", "msi", "desktop", "deb", "rpm", "flatpak", "flatpakref", "snap", "apk"})
+            h[QLatin1String(x)] = 7;
+        for (const char *x : {"ttf", "otf", "woff", "woff2", "pcf", "bdf"})
+            h[QLatin1String(x)] = 8;
+        return h;
+    }();
+    return bySuffix.value(e.suffix, 9);
+}
+
+QString typeGroupLabel(int g)
+{
+    return typeGroups().value(g);
+}
+
+constexpr int kNoDate = 100000;
+
+} // namespace
+
+DateGroups::DateGroups(const QDateTime &now, Qt::DayOfWeek weekStart)
+    : m_day(now.date())
+{
+    const QDate week = m_day.addDays(-((m_day.dayOfWeek() - int(weekStart) + 7) % 7));
+    const QDate month(m_day.year(), m_day.month(), 1);
+    for (const QDate &d : {m_day, m_day.addDays(-1), week, week.addDays(-7), month, month.addMonths(-1),
+                           QDate(m_day.year(), 1, 1)})
+        m_from << d.startOfDay().toMSecsSinceEpoch();
+}
+
+int DateGroups::of(qint64 ms) const
+{
+    if (ms <= 0)
+        return kNoDate;
+    for (int i = 0; i < m_from.size(); ++i)
+        if (ms >= m_from.at(i))
+            return i;
+    return int(m_from.size()) + m_day.year() - QDateTime::fromMSecsSinceEpoch(ms).date().year();
+}
+
+QString DateGroups::label(int g) const
+{
+    static const QStringList names{
+        QStringLiteral("Today"), QStringLiteral("Yesterday"), QStringLiteral("Earlier this week"),
+        QStringLiteral("Last week"), QStringLiteral("Earlier this month"), QStringLiteral("Last month"),
+        QStringLiteral("Earlier this year")};
+    return g == kNoDate ? QStringLiteral("No date")
+         : g < names.size() ? names.at(g) : QString::number(m_day.year() - (g - int(names.size())));
+}
+
 bool FileModel::lessThan(const FileEntry &a, const FileEntry &b) const
 {
+    // Newest group first, unless the oldest files are wanted first. Types have a fixed order.
+    if (a.group != b.group)
+        return (m_groupBy == GroupDate && m_sortKey == SortModified && m_sortAscending) != (a.group < b.group);
+
     // Folders always come first, whatever the direction.
     if (a.isDir != b.isDir)
         return a.isDir;
@@ -487,8 +593,10 @@ bool FileModel::lessThan(const FileEntry &a, const FileEntry &b) const
     return m_sortAscending ? cmp < 0 : cmp > 0;
 }
 
-QVector<FileEntry> FileModel::buildVisible() const
+QVector<FileEntry> FileModel::buildVisible()
 {
+    if (m_groupBy == GroupDate)
+        m_dates = DateGroups(QDateTime::currentDateTime(), QLocale().firstDayOfWeek());
     QVector<FileEntry> v;
     v.reserve(m_all.size());
     for (const FileEntry &e : m_all) {
@@ -499,6 +607,8 @@ QVector<FileEntry> FileModel::buildVisible() const
         if (!passesPick(e))
             continue;
         v.push_back(e);
+        v.last().group = m_groupBy == GroupDate ? m_dates.of(e.mtime)
+                       : m_groupBy == GroupType ? typeGroup(e) : 0;
     }
     std::sort(v.begin(), v.end(), [this](const FileEntry &a, const FileEntry &b) {
         return lessThan(a, b);
@@ -511,6 +621,7 @@ void FileModel::resetVisible()
     beginResetModel();
     m_visible = buildVisible();
     endResetModel();
+    updateGroups();
     emit countChanged();
 }
 
@@ -518,6 +629,7 @@ void FileModel::resetVisible()
 // so the view keeps its scroll position and items can animate in and out.
 void FileModel::mergeVisible()
 {
+    const QDate day = m_dates.day();
     QVector<FileEntry> next = buildVisible();
     QSet<QString> nextPaths;
     nextPaths.reserve(next.size());
@@ -537,10 +649,12 @@ void FileModel::mergeVisible()
     for (const FileEntry &e : next)
         if (!oldPaths.contains(e.path))
             ++changes;
-    if (changes > 12) {
+    // After midnight every date group is another one.
+    if (changes > 12 || (m_groupBy == GroupDate && day != m_dates.day())) {
         beginResetModel();
         m_visible = std::move(next);
         endResetModel();
+        updateGroups();
         emit countChanged();
         return;
     }
@@ -580,7 +694,31 @@ void FileModel::mergeVisible()
             m_visible.push_back(next.at(j));
         endInsertRows();
     }
+    updateGroups();
     emit countChanged();
+}
+
+void FileModel::updateGroups()
+{
+    QVariantList groups;
+    if (m_groupBy != GroupNone) {
+        for (int i = 0, n = 0; i < m_visible.size(); i += n) {
+            const int g = m_visible.at(i).group;
+            for (n = 1; i + n < m_visible.size() && m_visible.at(i + n).group == g; ++n) { }
+            groups << QVariantMap{{QStringLiteral("label"), m_groupBy == GroupDate ? m_dates.label(g) : typeGroupLabel(g)},
+                                  {QStringLiteral("first"), i}, {QStringLiteral("count"), n}};
+        }
+    }
+    if (m_groupBy == GroupDate) {
+        const QDateTime now = QDateTime::currentDateTime();
+        m_midnight.start(int(now.msecsTo(now.date().addDays(1).startOfDay())) + 1000);
+    } else {
+        m_midnight.stop();
+    }
+    if (groups != m_groups) {
+        m_groups = groups;
+        emit groupsChanged();
+    }
 }
 
 void FileModel::setLoading(bool v)
@@ -718,6 +856,16 @@ void FileModel::setSortAscending(bool a)
         return;
     m_sortAscending = a;
     emit sortChanged();
+    resetVisible();
+    emitSelectionRoles();
+}
+
+void FileModel::setGroupBy(int g)
+{
+    if (m_groupBy == g)
+        return;
+    m_groupBy = g;
+    emit groupByChanged();
     resetVisible();
     emitSelectionRoles();
 }
@@ -959,27 +1107,6 @@ bool FileModel::applyPendingSelection()
 
 namespace {
 
-const QSet<QString> &kindSet(const QString &kind)
-{
-    static const QHash<QString, QSet<QString>> kinds{
-        {"image", {"png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "tif", "tiff", "heic",
-                   "jxl", "ico", "xcf", "kra", "psd", "raw", "cr2", "nef", "arw", "dng"}},
-        {"audio", {"mp3", "flac", "ogg", "opus", "wav", "m4a", "aac", "wma", "alac", "aiff", "mka", "wv", "ape"}},
-        {"video", {"mp4", "mkv", "webm", "avi", "mov", "wmv", "flv", "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp"}},
-        {"document", {"pdf", "doc", "docx", "odt", "rtf", "txt", "md", "markdown", "epub", "xls", "xlsx",
-                      "ods", "csv", "ppt", "pptx", "odp", "tex", "org", "djvu"}},
-        {"archive", {"zip", "tar", "gz", "xz", "zst", "bz2", "7z", "rar", "tgz", "lz4", "iso", "deb", "rpm",
-                     "appimage", "flatpak", "jar", "cab"}},
-        {"code", {"c", "cc", "cpp", "cxx", "h", "hh", "hpp", "py", "js", "mjs", "ts", "tsx", "jsx", "rs",
-                  "go", "java", "kt", "lua", "qml", "sh", "bash", "zsh", "fish", "json", "jsonc", "yaml",
-                  "yml", "toml", "xml", "html", "htm", "css", "scss", "cmake", "nix", "zig", "rb", "php",
-                  "cs", "swift", "dart", "vue", "svelte", "conf", "ini", "kdl"}},
-    };
-    static const QSet<QString> none;
-    auto it = kinds.constFind(kind);
-    return it == kinds.constEnd() ? none : *it;
-}
-
 // Case-insensitive search of a file's text; returns the matching line (trimmed) or "".
 QString findInFile(const QString &path, qint64 size, const QByteArray &needleLower,
                    const std::atomic<int> &token, int me)
@@ -1204,4 +1331,55 @@ void FileModel::renamedInPlace(const QString &oldPath, const QString &newPath)
         m_selected.insert(newPath);
         emitSelectionRoles();
     }
+}
+
+// ---------------------------------------------------------------- one row
+
+const FileEntry &FileRef::entry() const
+{
+    static const FileEntry none;
+    const FileEntry *e = m_model ? m_model->entry(m_row) : nullptr;
+    return e ? *e : none;
+}
+
+void FileRef::setModel(FileModel *m)
+{
+    if (m_model == m)
+        return;
+    if (m_model)
+        m_model->disconnect(this);
+    m_model = m;
+    if (m) {
+        connect(m, &QAbstractItemModel::modelReset, this, &FileRef::all);
+        connect(m, &QAbstractItemModel::rowsInserted, this, [this](const QModelIndex &, int first) {
+            if (m_row >= first)
+                all();
+        });
+        connect(m, &QAbstractItemModel::rowsRemoved, this, [this](const QModelIndex &, int first) {
+            if (m_row >= first)
+                all();
+        });
+        connect(m, &QAbstractItemModel::dataChanged, this,
+                [this](const QModelIndex &a, const QModelIndex &b, const QList<int> &roles) {
+            if (m_row < a.row() || m_row > b.row())
+                return;
+            const bool stateOnly = !roles.isEmpty() && std::all_of(roles.cbegin(), roles.cend(), [](int r) {
+                return r == FileModel::SelectedRole || r == FileModel::IsCutRole;
+            });
+            if (!stateOnly)
+                emit changed();
+            emit stateChanged();
+        });
+    }
+    emit modelChanged();
+    all();
+}
+
+void FileRef::setRow(int r)
+{
+    if (m_row == r)
+        return;
+    m_row = r;
+    emit rowChanged();
+    all();
 }

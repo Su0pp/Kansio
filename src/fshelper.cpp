@@ -278,6 +278,11 @@ QStringList FsHelper::trashDirs()
             root.chop(1);
         for (const QString &cand : {root + QStringLiteral("/.Trash-") + uid,
                                     root + QStringLiteral("/.Trash/") + uid}) {
+            // Never through links: a prepared USB stick could pass off your own folders as its
+            // trash, for emptying it to delete.
+            if (QFileInfo(cand).isSymLink() || QFileInfo(cand + QStringLiteral("/files")).isSymLink()
+                || QFileInfo(cand + QStringLiteral("/info")).isSymLink())
+                continue;
             if (QFileInfo(cand + QStringLiteral("/files")).isDir() && !out.contains(cand))
                 out << cand;
         }

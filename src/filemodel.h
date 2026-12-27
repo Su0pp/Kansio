@@ -1,11 +1,15 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QDate>
 #include <QDateTime>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
+#include <QPointer>
 #include <QSet>
+#include <QStringList>
 #include <QTimer>
+#include <QVariantList>
 #include <QVector>
 #include <atomic>
 #include <memory>
@@ -23,6 +27,7 @@ struct FileEntry {
     qint64 size = 0;
     qint64 mtime = 0;    // ms since epoch
     int childCount = -1; // folders only; -1 = unknown/unreadable
+    int group = 0;       // see FileModel::groupBy; in the order the groups are shown
     bool isDir = false;
     bool isLink = false;
     bool isHidden = false;
@@ -32,6 +37,21 @@ struct FileEntry {
         return size == o.size && mtime == o.mtime && childCount == o.childCount
             && isDir == o.isDir && isLink == o.isLink && isExec == o.isExec;
     }
+};
+
+// "Today", "Last week" ... as seen from `now`, newest first.
+class DateGroups
+{
+public:
+    DateGroups() = default;
+    DateGroups(const QDateTime &now, Qt::DayOfWeek weekStart);
+    int of(qint64 ms) const;
+    QString label(int group) const;
+    QDate day() const { return m_day; }
+
+private:
+    QDate m_day;
+    QList<qint64> m_from; // where each of the named groups starts
 };
 
 struct DirListing {
@@ -51,6 +71,10 @@ class FileModel : public QAbstractListModel
     Q_PROPERTY(QString filter READ filter WRITE setFilter NOTIFY filterChanged)
     Q_PROPERTY(int sortKey READ sortKey WRITE setSortKey NOTIFY sortChanged)
     Q_PROPERTY(bool sortAscending READ sortAscending WRITE setSortAscending NOTIFY sortChanged)
+    // Headings: groups come before the sort order, which applies inside each of them.
+    Q_PROPERTY(int groupBy READ groupBy WRITE setGroupBy NOTIFY groupByChanged)
+    // [{ label, first, count }], in order and without gaps; empty when not grouped
+    Q_PROPERTY(QVariantList groups READ groups NOTIFY groupsChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
@@ -91,6 +115,9 @@ public:
     enum SortKey { SortName = 0, SortSize, SortModified, SortType };
     Q_ENUM(SortKey)
 
+    enum GroupBy { GroupNone = 0, GroupDate, GroupType };
+    Q_ENUM(GroupBy)
+
     enum SelectMode { Replace = 0, Toggle, Range, RangeAdd };
     Q_ENUM(SelectMode)
 
@@ -106,6 +133,10 @@ public:
     QString filter() const { return m_filter; }
     int sortKey() const { return m_sortKey; }
     bool sortAscending() const { return m_sortAscending; }
+    int groupBy() const { return m_groupBy; }
+    QVariantList groups() const { return m_groups; }
+    const FileEntry *entry(int row) const { return row >= 0 && row < m_visible.size() ? &m_visible.at(row) : nullptr; }
+    bool isCut(const QString &path) const { return m_cut.contains(path); }
     bool loading() const { return m_loading; }
     QString error() const { return m_error; }
     int count() const { return m_visible.size(); }
@@ -144,6 +175,7 @@ public:
     void setFilter(const QString &f);
     void setSortKey(int k);
     void setSortAscending(bool a);
+    void setGroupBy(int g);
     bool pickMode() const { return m_pickMode; }
     void setPickMode(bool v);
     QStringList pickPatterns() const { return m_pickPatterns; }
@@ -192,6 +224,8 @@ signals:
     void showHiddenChanged();
     void filterChanged();
     void sortChanged();
+    void groupByChanged();
+    void groupsChanged();
     void loadingChanged();
     void errorChanged();
     void countChanged();
@@ -215,7 +249,8 @@ signals:
 private:
     void load(const QString &path, bool inPlace);
     void onListingReady();
-    QVector<FileEntry> buildVisible() const;
+    QVector<FileEntry> buildVisible();
+    void updateGroups();
     bool passesPick(const FileEntry &e) const;
     void openFiles(const QStringList &paths);
     void resetVisible();
@@ -262,6 +297,10 @@ private:
     QStringList m_pickMimes;
     int m_sortKey = SortName;
     bool m_sortAscending = true;
+    int m_groupBy = GroupNone;
+    DateGroups m_dates;
+    QVariantList m_groups;
+    QTimer m_midnight; // "Today" is over
     bool m_loading = false;
     QString m_error;
 
@@ -270,4 +309,66 @@ private:
     QFutureWatcher<DirListing> m_watcher;
     QFileSystemWatcher m_fsWatcher;
     QTimer m_refreshDebounce;
+};
+
+// One row of a FileModel, for views that aren't a ListView or GridView: point it at
+// another row and everything follows.
+class FileRef : public QObject
+{
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(FileModel *model READ model WRITE setModel NOTIFY modelChanged)
+    Q_PROPERTY(int row READ row WRITE setRow NOTIFY rowChanged)
+    Q_PROPERTY(QString name READ name NOTIFY changed)
+    Q_PROPERTY(QString filePath READ filePath NOTIFY changed)
+    Q_PROPERTY(QString suffix READ suffix NOTIFY changed)
+    Q_PROPERTY(QString special READ special NOTIFY changed)
+    Q_PROPERTY(bool isDir READ isDir NOTIFY changed)
+    Q_PROPERTY(bool isLink READ isLink NOTIFY changed)
+    Q_PROPERTY(bool isHidden READ isHidden NOTIFY changed)
+    Q_PROPERTY(bool isExec READ isExec NOTIFY changed)
+    Q_PROPERTY(double size READ size NOTIFY changed)
+    Q_PROPERTY(double modified READ modified NOTIFY changed)
+    Q_PROPERTY(int childCount READ childCount NOTIFY changed)
+    Q_PROPERTY(QString originalPath READ originalPath NOTIFY changed)
+    Q_PROPERTY(QString location READ location NOTIFY changed)
+    Q_PROPERTY(bool selected READ selected NOTIFY stateChanged)
+    Q_PROPERTY(bool isCut READ isCut NOTIFY stateChanged)
+
+public:
+    using QObject::QObject;
+
+    FileModel *model() const { return m_model; }
+    void setModel(FileModel *m);
+    int row() const { return m_row; }
+    void setRow(int r);
+
+    QString name() const { return entry().name; }
+    QString filePath() const { return entry().path; }
+    QString suffix() const { return entry().suffix; }
+    QString special() const { return entry().special; }
+    bool isDir() const { return entry().isDir; }
+    bool isLink() const { return entry().isLink; }
+    bool isHidden() const { return entry().isHidden; }
+    bool isExec() const { return entry().isExec; }
+    double size() const { return double(entry().size); }
+    double modified() const { return double(entry().mtime); }
+    int childCount() const { return entry().childCount; }
+    QString originalPath() const { return entry().origPath; }
+    QString location() const { return entry().location; }
+    bool selected() const { return m_model && m_model->isSelected(m_row); }
+    bool isCut() const { return m_model && m_model->isCut(entry().path); }
+
+signals:
+    void modelChanged();
+    void rowChanged();
+    void changed();
+    void stateChanged();
+
+private:
+    const FileEntry &entry() const;
+    void all() { emit changed(); emit stateChanged(); }
+
+    QPointer<FileModel> m_model;
+    int m_row = -1;
 };

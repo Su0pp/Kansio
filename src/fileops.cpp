@@ -1720,8 +1720,14 @@ void FileJob::runExtract()
     for (const QString &a : sources) {
         if (stopped() || needsPassphrase)
             break;
-        if (extractOne(a))
+        if (extractOne(a)) {
             ++doneCount;
+            TrashedItem item;
+            if (trashArchive && !stopped() && trashOne(a, item))
+                trashed << item;
+        } else if (needsPassphrase) {
+            left = sources.mid(sources.indexOf(a));
+        }
         tick(QFileInfo(a).fileName(), true);
     }
 }
@@ -2282,15 +2288,30 @@ void FileOps::onFinished(int id)
         break;
     case FileJob::Delete:
         kind = QStringLiteral("delete");
-        if (n > 0 && job->errors.isEmpty())
+        if (job->olderThan > 0) {
+            if (n > 0)
+                emit message(QStringLiteral("Cleaned up the Trash: deleted %1").arg(itemsText(n)), false, false);
+            job->errors.clear(); // it runs by itself, so it doesn't complain on every start either
+        } else if (n > 0 && job->errors.isEmpty()) {
             emit message(QStringLiteral("Deleted %1").arg(itemsText(n)), false, false);
+        }
         break;
     case FileJob::Extract:
         kind = QStringLiteral("extract");
-        if (job->recordUndo && !job->undoable.isEmpty())
+        if (!job->trashed.isEmpty()) {
+            pushUndo({UndoEntry::Swap, QStringLiteral("extract"), job->undoable, {}, job->trashed});
+            if (job->errors.isEmpty() && !job->needsPassphrase && !cancelled)
+                emit message(QStringLiteral("Extracted, moved %1 to Trash")
+                                 .arg(job->trashed.size() == 1
+                                          ? QStringLiteral("“%1”").arg(QFileInfo(job->trashed.first().original).fileName())
+                                          : itemsText(job->trashed.size())),
+                             true, false);
+        } else if (job->recordUndo && !job->undoable.isEmpty()) {
             pushUndo({UndoEntry::Copy, QStringLiteral("extract"), job->undoable, {}, {}});
+        }
         if (job->needsPassphrase) {
-            emit passphraseNeeded(job->sources, job->dest, job->forceFolder, !job->passphrase.isEmpty());
+            emit passphraseNeeded(job->left, job->dest, job->forceFolder, !job->passphrase.isEmpty(),
+                                  job->trashArchive);
             job->errors.clear(); // the prompt replaces the error message
         }
         break;
@@ -2532,6 +2553,44 @@ int FileOps::emptyTrash()
     return start(job, QStringLiteral("Emptying the Trash"));
 }
 
+QStringList FileOps::olderInTrash(int days)
+{
+    QStringList out;
+    if (days <= 0)
+        return out;
+    const QDateTime limit = QDateTime::currentDateTime().addDays(-days);
+    for (const QString &td : FsHelper::trashDirs()) {
+        const QDir info(td + QStringLiteral("/info"));
+        for (const QString &n : info.entryList({QStringLiteral("*.trashinfo")}, QDir::Files | QDir::Hidden)) {
+            const QString path = td + QStringLiteral("/files/") + n.chopped(10);
+            QFile f(info.absoluteFilePath(n));
+            if (!lexists(path) || !f.open(QIODevice::ReadOnly | QIODevice::Text))
+                continue;
+            while (!f.atEnd()) {
+                const QByteArray line = f.readLine().trimmed();
+                if (!line.startsWith("DeletionDate="))
+                    continue;
+                const QDateTime when = QDateTime::fromString(QString::fromLatin1(line.mid(13)), Qt::ISODate);
+                if (when.isValid() && when < limit)
+                    out << path;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+int FileOps::cleanTrash(int days)
+{
+    const QStringList old = olderInTrash(days);
+    if (old.isEmpty())
+        return -1;
+    auto *job = new FileJob(m_nextId++, FileJob::Delete, this);
+    job->sources = old;
+    job->olderThan = days;
+    return start(job, QStringLiteral("Cleaning up the Trash"));
+}
+
 bool FileOps::has7z() const
 {
     return !find7z().isEmpty();
@@ -2551,7 +2610,7 @@ bool FileOps::isArchive(const QString &path) const
 }
 
 int FileOps::extract(const QStringList &archives, const QString &destDir, bool intoFolder,
-                     const QString &passphrase)
+                     const QString &passphrase, bool trashArchive)
 {
     if (archives.isEmpty())
         return -1;
@@ -2559,6 +2618,7 @@ int FileOps::extract(const QStringList &archives, const QString &destDir, bool i
     job->sources = archives;
     job->dest = QDir::cleanPath(destDir);
     job->forceFolder = intoFolder;
+    job->trashArchive = trashArchive;
     job->passphrase = passphrase;
     return start(job, QStringLiteral("Extracting %1").arg(describe(archives)));
 }
