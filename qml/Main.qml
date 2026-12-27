@@ -98,10 +98,10 @@ ApplicationWindow {
             snackbar.show("Every folder now uses this view", false, false)
         }
         if (n === 0) { go(); return }
-        confirmDialog.ask("Use this view for every folder?",
+        confirmDialog.get().ask("Use this view for every folder?",
                           (n === 1 ? "1 other folder has" : n + " other folders have") + " a view of their own, which is forgotten.",
                           "Use everywhere", go)
-        confirmDialog.icon = Icons.grid
+        confirmDialog.get().icon = Icons.grid
     }
     // The current folder's view, for the toolbar and menus.
     readonly property var view: viewFor(fileModel.path)
@@ -113,10 +113,10 @@ ApplicationWindow {
         const n = FileOps.jobs.count
         if (!pickerMode && n > 0 && !quitAnyway) {
             close.accepted = false
-            confirmDialog.ask(n === 1 ? "Quit while something is still running?" : "Quit while " + n + " things are still running?",
+            confirmDialog.get().ask(n === 1 ? "Quit while something is still running?" : "Quit while " + n + " things are still running?",
                               "Quitting stops it. Files that are already done stay, a half-copied one is removed.",
                               "Quit", () => { quitAnyway = true; win.close() })
-            confirmDialog.icon = Icons.alert
+            confirmDialog.get().icon = Icons.alert
             return
         }
         if (pickerMode) {
@@ -160,7 +160,7 @@ ApplicationWindow {
         const n = FileOps.oldInTrash(days)
         const go = () => { trashDays = days; FileOps.cleanTrash(days) }
         if (n === 0) { trashDays = days; return }
-        confirmDialog.ask("Delete " + (n === 1 ? "1 item" : n + " items") + " from the Trash?",
+        confirmDialog.get().ask("Delete " + (n === 1 ? "1 item" : n + " items") + " from the Trash?",
                           (n === 1 ? "It has" : "They have") + " been there for more than " + days
                           + " days. From now on, things that get that old are deleted for good without asking.",
                           "Delete", go)
@@ -301,7 +301,7 @@ ApplicationWindow {
     }
     Connections {
         target: win.fileModel
-        function onOpenWithRequested(paths) { openWithDialog.show(paths) }
+        function onOpenWithRequested(paths) { openWithDialog.get().show(paths) }
     }
     Connections {
         target: win.currentTab
@@ -405,7 +405,7 @@ ApplicationWindow {
         if (pickKind === "saveFiles") {
             const targets = (picker.files || []).map(n => join(folder, n))
             const taken = targets.filter(t => Fs.exists(t))
-            if (taken.length) confirmDialog.askReplace(taken.length === 1 ? "Replace “" + Fs.fileName(taken[0]) + "”?"
+            if (taken.length) confirmDialog.get().askReplace(taken.length === 1 ? "Replace “" + Fs.fileName(taken[0]) + "”?"
                                                                     : "Replace " + taken.length + " files?",
                                                 "Files with these names already exist in “" + Fs.displayName(folder) + "”. Saving replaces them.",
                                                 "Replace", () => finishPick(targets))
@@ -418,7 +418,7 @@ ApplicationWindow {
         const target = join(fileModel.path, name)
         if (Fs.isDir(target)) { fileModel.navigate(target); return }
         if (Fs.exists(target))
-            confirmDialog.askReplace("Replace “" + name + "”?",
+            confirmDialog.get().askReplace("Replace “" + name + "”?",
                               "A file with this name already exists in “" + Fs.displayName(fileModel.path) + "”. Saving replaces it.",
                               "Replace", () => finishPick([target]))
         else finishPick([target])
@@ -494,7 +494,7 @@ ApplicationWindow {
     }
     function emptyTrash() {
         if (sidebar.trashCount === 0 && fileModel.count === 0) return
-        confirmDialog.ask("Empty the Trash?",
+        confirmDialog.get().ask("Empty the Trash?",
                           "Everything in the Trash is deleted for good. This can't be undone.",
                           "Empty Trash", () => FileOps.emptyTrash())
     }
@@ -507,7 +507,7 @@ ApplicationWindow {
         const paths = selection()
         if (!paths.length) return
         const what = paths.length === 1 ? "“" + Fs.fileName(paths[0]) + "”" : paths.length + " items"
-        confirmDialog.ask("Permanently delete " + what + "?",
+        confirmDialog.get().ask("Permanently delete " + what + "?",
                           "This skips the Trash and can't be undone.",
                           "Delete", () => FileOps.deletePermanently(paths))
     }
@@ -530,7 +530,7 @@ ApplicationWindow {
                 const it = fileModel.get(fileModel.indexOfPath(p))
                 list.push({ path: p, name: it.name, isDir: it.isDir })
             }
-            batchRename.show(list)
+            batchRename.get().show(list)
             return
         }
         const v = win.currentView
@@ -598,15 +598,15 @@ ApplicationWindow {
                 fileModel.navigate(mountPoint)
             }
         }
-        function onPasswordNeeded(id, name, retry) { passwordDialog.ask(id, name, retry) }
+        function onPasswordNeeded(id, name, retry) { passwordDialog.get().ask(id, name, retry) }
         // Servers
         function onLoginNeeded(req, uri, msg, user, domain, nUser, nDomain, nPass, anon, save, retry) {
-            serverLogin.ask(req, uri, msg, user, domain, nUser, nDomain, nPass, anon, save, retry)
+            serverLogin.get().ask(req, uri, msg, user, domain, nUser, nDomain, nPass, anon, save, retry)
         }
-        function onQuestionAsked(req, msg, choices) { serverQuestion.ask(req, msg, choices) }
+        function onQuestionAsked(req, msg, choices) { serverQuestion.get().ask(req, msg, choices) }
         function onPromptsClosed() {
-            serverLogin.answered = true; serverLogin.close()
-            serverQuestion.answered = true; serverQuestion.close()
+            for (const d of [serverLogin.item, serverQuestion.item])
+                if (d) { d.answered = true; d.close() }
         }
         function onServerConnected(uri, path) { fileModel.navigate(path) }
         function onServerFailed(uri, message) {
@@ -674,7 +674,7 @@ ApplicationWindow {
         if (v && v.currentIndex >= 0 && fileModel.isSelected(v.currentIndex)) i = v.currentIndex
         if (i < 0 && fileModel.count > 0) { i = 0; if (v) v.moveTo(0, null) }
         if (i < 0) return
-        quickLook.show(fileModel.get(i).filePath, i + 1, fileModel.count)
+        quickLook.get().show(fileModel.get(i).filePath, i + 1, fileModel.count)
     }
     function quickLookStep(dx, dy) {
         const v = win.currentView
@@ -685,7 +685,7 @@ ApplicationWindow {
                                  : Math.max(0, Math.min(fileModel.count - 1, cur + dx + dy * cols))
         if (next === cur) return
         v.moveTo(next, null)
-        quickLook.show(fileModel.get(next).filePath, next + 1, fileModel.count)
+        quickLook.get().show(fileModel.get(next).filePath, next + 1, fileModel.count)
     }
 
     // ------------------------------------------------------------ bookmarks
@@ -704,7 +704,7 @@ ApplicationWindow {
             { label: "Open in new tab", icon: Icons.newTab, action: () => openTab(path, false) },
             { separator: true },
             { label: "Rename bookmark…", icon: Icons.rename, action: () =>
-                inputDialog.ask("Rename bookmark", name, "Leave it empty to use the folder's name.", "Rename",
+                inputDialog.get().ask("Rename bookmark", name, "Leave it empty to use the folder's name.", "Rename",
                                 (v) => Fs.renameBookmark(path, v)) },
             { label: "Move up", icon: Icons.up, action: () => Fs.moveBookmark(path, -1) },
             { label: "Move down", icon: Icons.downArrow, action: () => Fs.moveBookmark(path, 1) },
@@ -714,10 +714,10 @@ ApplicationWindow {
     }
 
     function clearRecent() {
-        confirmDialog.ask("Clear recent files?",
+        confirmDialog.get().ask("Clear recent files?",
                           "The list is shared with other apps, so it's emptied there too. The files themselves stay.",
                           "Clear", () => Fs.clearRecent())
-        confirmDialog.icon = Icons.history
+        confirmDialog.get().icon = Icons.history
     }
 
     // ------------------------------------------------------------ disk usage, duplicates
@@ -728,8 +728,8 @@ ApplicationWindow {
     }
     function toolEntries(path) {
         return pickerMode ? [] : [
-            { label: "Disk usage", icon: Icons.chart, action: () => usageDialog.show(path) },
-            { label: "Find duplicates", icon: Icons.duplicates, action: () => duplicatesDialog.show(path) }]
+            { label: "Disk usage", icon: Icons.chart, action: () => usageDialog.get().show(path) },
+            { label: "Find duplicates", icon: Icons.duplicates, action: () => duplicatesDialog.get().show(path) }]
     }
 
     // ------------------------------------------------------------ custom actions
@@ -737,9 +737,9 @@ ApplicationWindow {
     function runAction(a, paths, folder) {
         const go = () => Actions.run(a, paths, folder)
         if (!a.confirm) { go(); return }
-        confirmDialog.ask("Run “" + a.name + "”?",
+        confirmDialog.get().ask("Run “" + a.name + "”?",
                           "On " + (paths.length === 1 ? "“" + Fs.fileName(paths[0]) + "”" : paths.length + " items") + ".", "Run", go)
-        confirmDialog.icon = Icons[a.icon] || Icons.flash
+        confirmDialog.get().icon = Icons[a.icon] || Icons.flash
     }
     // Menu entries for the actions that fit; the ones past the third are in a submenu.
     // The key of a command, for menus
@@ -850,7 +850,7 @@ ApplicationWindow {
                 action: () => { fileModel.navigate(it.location); fileModel.selectWhenReady([it.filePath], false) } }] : []),
             { label: "Open in new tab", icon: Icons.newTab, shortcut: "Middle-click", enabled: singleDir,
               action: () => openTab(it.filePath, false) },
-            { label: "Open with…", icon: Icons.fileApp, shortcut: keyOf("openWith"), action: () => openWithDialog.show(paths) },
+            { label: "Open with…", icon: Icons.fileApp, shortcut: keyOf("openWith"), action: () => openWithDialog.get().show(paths) },
             { label: "Quick look", icon: Icons.eye, shortcut: keyOf("quickLook"), enabled: single,
               action: () => openQuickLook() },
             { label: "Open in terminal", icon: Icons.terminal, shortcut: keyOf("terminal"), enabled: singleDir,
@@ -882,11 +882,11 @@ ApplicationWindow {
                 ] }
             ] : []),
             { label: "Compress…", icon: Icons.fileArchive, shortcut: keyOf("compress"),
-              action: () => compressDialog.show(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path) },
+              action: () => compressDialog.get().show(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path) },
             { label: single ? "Copy path" : "Copy paths", icon: Icons.link, shortcut: keyOf("copyPath"),
               action: () => Fs.copyText(paths.join("\n")) },
             { label: "Permissions…", icon: Icons.locked, shortcut: keyOf("permissions"), enabled: !fileModel.isTrash,
-              action: () => permissionsDialog.show(paths) },
+              action: () => permissionsDialog.get().show(paths) },
             ...(singleDir ? toolEntries(it.filePath) : []),
             { separator: true },
             ...actionEntries(paths, fileModel.isGathered ? Fs.parent(paths[0]) : fileModel.path),
@@ -900,19 +900,19 @@ ApplicationWindow {
 
     Connections {
         target: FileOps
-        function onConflict(id, info) { conflictDialog.ask(id, info) }
+        function onConflict(id, info) { conflictDialog.get().ask(id, info) }
         // Some items belong to someone else: offer to do those as administrator.
         function onPermissionsDone(changed, needAdmin, error) {
             if (needAdmin.length) {
-                const d = permissionsDialog
-                confirmDialog.ask(needAdmin.length === 1 ? "Change “" + Fs.fileName(needAdmin[0]) + "” as administrator?"
+                const d = permissionsDialog.get()
+                confirmDialog.get().ask(needAdmin.length === 1 ? "Change “" + Fs.fileName(needAdmin[0]) + "” as administrator?"
                                                           : "Change " + needAdmin.length + " items as administrator?",
                                   "They belong to another user (or are inside something that does), so this needs the administrator password.",
                                   "Continue", () => FileOps.changePermissionsAsAdmin(needAdmin,
                                       d.mode !== d.start.mode || d.start.mixed || d.recursive ? d.mode : -1,
                                       d.owner !== d.start.owner ? d.owner : "", d.group !== d.start.group ? d.group : "",
                                       d.recursive))
-                confirmDialog.icon = Icons.locked
+                confirmDialog.get().icon = Icons.locked
             } else if (error) {
                 snackbar.show(error, false, true)
             } else if (changed) {
@@ -923,13 +923,13 @@ ApplicationWindow {
         function onMessage(text, undoable, isError) { snackbar.show(text, undoable, isError) }
         function onPassphraseNeeded(archives, dest, intoFolder, retry, trashArchive) {
             win.pendingExtract = { archives: archives, dest: dest, intoFolder: intoFolder, trashArchive: trashArchive }
-            archivePass.ask("archive", archives.length === 1 ? Fs.fileName(archives[0]) : archives.length + " archives", retry)
+            archivePass.get().ask("archive", archives.length === 1 ? Fs.fileName(archives[0]) : archives.length + " archives", retry)
         }
         // An undo makes the snackbar's own Undo stale.
         function onUndoChanged() { if (snackbar.undoable) snackbar.hide() }
         function onJobDone(id, kind, dest, created) {
-            if (kind === "trash") { usageDialog.checkGone(); duplicatesDialog.forget() }
-            else if (kind === "restore") { usageDialog.rescan(); duplicatesDialog.rescan() }
+            if (kind === "trash") { usageDialog.item?.checkGone(); duplicatesDialog.item?.forget() }
+            else if (kind === "restore") { usageDialog.item?.rescan(); duplicatesDialog.item?.rescan() }
             for (let i = 0; i < tabRepeater.count; ++i) if (tabRepeater.itemAt(i)) tabRepeater.itemAt(i).filesChanged()
             sidebar.refreshTrash()
             if (win.fileModel.isSearch) { win.fileModel.pruneMissing(); return }
@@ -1013,8 +1013,8 @@ ApplicationWindow {
         case "hidden": showHidden = !showHidden; return
         case "details": previewOpen = !previewOpen; return
         case "sidebar": sidebarOpen = !sidebarOpen; return
-        case "palette": palette.show(); return
-        case "settings": settingsDialog.show(); return
+        case "palette": palette.get().show(); return
+        case "settings": settingsDialog.get().show(); return
         case "quit": close(); return
         }
         const c = paletteCommands().find(x => x.id === id)
@@ -1123,20 +1123,20 @@ ApplicationWindow {
             add("open", n === 1 ? "Open “" + first.name + "”" : "Open " + n + " items", singleDir ? Icons.folderOpen : Icons.openWith,
                 () => fileModel.activateSelection())
             if (!trash) {
-                add("openWith", "Open with…", Icons.fileApp, () => openWithDialog.show(sel), { keywords: "application app" })
+                add("openWith", "Open with…", Icons.fileApp, () => openWithDialog.get().show(sel), { keywords: "application app" })
                 if (n === 1) add("quickLook", "Quick look", Icons.eye, openQuickLook, { keywords: "preview" })
                 add("rename", n === 1 ? "Rename" : "Rename " + n + " items…", Icons.rename, renameSelection, { keywords: "batch" })
                 add("cut", "Cut", Icons.cut, () => copySelection(true))
                 add("copy", "Copy", Icons.copy, () => copySelection(false))
                 add("copyPath", n === 1 ? "Copy path" : "Copy paths", Icons.link, () => Fs.copyText(sel.join("\n")))
-                add("compress", "Compress…", Icons.fileArchive, () => compressDialog.show(sel, here), { keywords: "zip archive 7z tar" })
+                add("compress", "Compress…", Icons.fileArchive, () => compressDialog.get().show(sel, here), { keywords: "zip archive 7z tar" })
                 if (sel.every(p => FileOps.isArchive(p))) {
                     add("extractHere", "Extract here", Icons.fileArchive, () => extract(sel, false, false), { keywords: "unzip unpack" })
                     add("extractTrash", n === 1 ? "Extract here and trash archive" : "Extract here and trash archives", Icons.fileArchive,
                         () => extract(sel, false, true), { keywords: "unzip unpack delete remove" })
                     add("extractFolder", "Extract to a folder", Icons.newFolder, () => extract(sel, true, false), { keywords: "unzip unpack" })
                 }
-                add("permissions", "Permissions…", Icons.locked, () => permissionsDialog.show(sel), { keywords: "chmod chown owner access" })
+                add("permissions", "Permissions…", Icons.locked, () => permissionsDialog.get().show(sel), { keywords: "chmod chown owner access" })
                 if (singleDir) add("openTab", "Open in new tab", Icons.newTab, () => openTab(first.filePath, false))
                 if (win.split && win.otherIsFolder) {
                     add("copyOther", "Copy to other side", Icons.copy, () => copyToOther(false))
@@ -1157,13 +1157,13 @@ ApplicationWindow {
                 add("action:" + a.id, a.name, Icons[a.icon] || Icons.flash, () => runAction(a, on, here),
                     { shortcut: Shortcuts.pretty(a.shortcut || ""), keywords: "custom action command" })
         }
-        if (!pickerMode) add("newAction", "New custom action…", Icons.flash, () => actionDialog.show(), { keywords: "command script menu" })
+        if (!pickerMode) add("newAction", "New custom action…", Icons.flash, () => actionDialog.get().show(), { keywords: "command script menu" })
 
         // This folder
         if (!pickerMode && !trash && (singleDir || !fileModel.isGathered)) {
             const where = singleDir ? first.filePath : fileModel.path
-            add("diskUsage", "Disk usage of “" + Fs.displayName(where) + "”", Icons.chart, () => usageDialog.show(where), { keywords: "space size big large biggest treemap free" })
-            add("duplicates", "Find duplicates in “" + Fs.displayName(where) + "”", Icons.duplicates, () => duplicatesDialog.show(where), { keywords: "same copies identical space free" })
+            add("diskUsage", "Disk usage of “" + Fs.displayName(where) + "”", Icons.chart, () => usageDialog.get().show(where), { keywords: "space size big large biggest treemap free" })
+            add("duplicates", "Find duplicates in “" + Fs.displayName(where) + "”", Icons.duplicates, () => duplicatesDialog.get().show(where), { keywords: "same copies identical space free" })
         }
         if (!trash && !fileModel.isGathered) {
             add("newFolder", "New folder", Icons.newFolder, newFolder, { keywords: "create directory mkdir" })
@@ -1199,7 +1199,7 @@ ApplicationWindow {
         add("up", "Up to the parent folder", Icons.up, () => fileModel.up())
         add("home", "Go home", Icons.home, () => fileModel.navigate(Fs.homePath))
         add("location", "Type a location", Icons.pencil, () => pathBar.edit(), { keywords: "path address go to" })
-        if (Drives.canConnect) add("connect", "Connect to server…", Icons.lanConnect, () => connectDialog.show(),
+        if (Drives.canConnect) add("connect", "Connect to server…", Icons.lanConnect, () => connectDialog.get().show(),
                                    { keywords: "network smb sftp ssh ftp webdav nfs share samba nas" })
 
         // Tabs
@@ -1235,7 +1235,7 @@ ApplicationWindow {
             add("compare", win.comparing ? "Stop comparing the sides" : "Compare the sides", Icons.compare, toggleCompare,
                 { keywords: "differences diff sync backup folders" })
             if (win.comparing && !currentTab.compare.running && currentTab.compare.count > 0)
-                add("copyDiff", "Copy differences…", Icons.compare, () => compareDialog.show(currentTab.compare, currentTab.activeSide),
+                add("copyDiff", "Copy differences…", Icons.compare, () => compareDialog.get().show(currentTab.compare, currentTab.activeSide),
                     { keywords: "sync backup missing newer" })
         }
         const sortNames = ["name", "size", "modified date", "type"]
@@ -1251,8 +1251,8 @@ ApplicationWindow {
                 add("group" + k, groupNames[k], Icons.sort, () => setView(fileModel.path, { groupBy: k }), { keywords: "group headings sections" })
 
         // Kansio
-        add("settings", "Settings", Icons.settings, () => settingsDialog.show(), { keywords: "preferences options theme" })
-        add("shortcuts", "Keyboard shortcuts", Icons.keyboard, () => shortcutsDialog.show(), { keywords: "keys hotkeys bindings change" })
+        add("settings", "Settings", Icons.settings, () => settingsDialog.get().show(), { keywords: "preferences options theme" })
+        add("shortcuts", "Keyboard shortcuts", Icons.keyboard, () => shortcutsDialog.get().show(), { keywords: "keys hotkeys bindings change" })
         if (!pickerMode) add("quit", "Quit Kansio", Icons.close, () => win.close(), { keywords: "exit close" })
         return c
     }
@@ -1271,22 +1271,25 @@ ApplicationWindow {
         return out
     }
 
-    CommandPalette {
+    Lazy {
         id: palette
-        commandSource: win.paletteCommands
-        placeSource: win.palettePlaces
-        fileSource: () => win.fileModel.names()
-        fileInfo: (i) => win.fileModel.get(i)
-        onRunCommand: (cmd) => cmd.run()
-        onGoTo: (p) => fileModel.navigate(p)
-        onConnectTo: (uri) => Drives.connectToServer(uri)
-        onRevealIndex: (i, open) => {
-            const v = win.currentView
-            fileModel.select(i, FileModel.Replace)
-            if (v) v.moveTo(i, null)
-            if (open) fileModel.activateSelection()
+        host: win.contentItem
+        CommandPalette {
+            commandSource: win.paletteCommands
+            placeSource: win.palettePlaces
+            fileSource: () => win.fileModel.names()
+            fileInfo: (i) => win.fileModel.get(i)
+            onRunCommand: (cmd) => cmd.run()
+            onGoTo: (p) => fileModel.navigate(p)
+            onConnectTo: (uri) => Drives.connectToServer(uri)
+            onRevealIndex: (i, open) => {
+                const v = win.currentView
+                fileModel.select(i, FileModel.Replace)
+                if (v) v.moveTo(i, null)
+                if (open) fileModel.activateSelection()
+            }
+            onClosed: win.focusView()
         }
-        onClosed: win.focusView()
     }
     // Mouse back / forward buttons anywhere in the window.
     MouseArea {
@@ -1317,7 +1320,7 @@ ApplicationWindow {
         onOpenInNewTab: (p) => win.openTab(p, false)
         onDropOn: (urls, p) => win.handleDrop(urls, p)
         onDriveClicked: (id) => win.openDrive(id)
-        onConnectRequested: connectDialog.show()
+        onConnectRequested: connectDialog.get().show()
         onDriveEject: (id) => {
             const d = Drives.get(id)
             if (d.canEject) win.ejectDrive(id); else win.unmountDrive(id)
@@ -1499,7 +1502,7 @@ ApplicationWindow {
                     tip: "Settings"
                     command: "settings"
                     checked: settingsDialog.opened
-                    onClicked: settingsDialog.show()
+                    onClicked: settingsDialog.get().show()
                 }
             }
         }
@@ -1605,7 +1608,7 @@ ApplicationWindow {
                         onEmptyTrashRequested: win.emptyTrash()
                         onSortEdited: (k, a, path) => win.setView(path, { sortKey: k, sortAscending: a })
                         onLayoutChanged: win.saveSession()
-                        onCompareReviewRequested: compareDialog.show(compare, activeSide)
+                        onCompareReviewRequested: compareDialog.get().show(compare, activeSide)
                         onMessage: (text) => snackbar.show(text, false, true)
                     }
                 }
@@ -1631,8 +1634,8 @@ ApplicationWindow {
                 }
                 fm: win.previewOpen ? win.fileModel : null
                 onOpenRequested: win.fileModel.activateSelection()
-                onOpenWithRequested: (paths) => openWithDialog.show(paths)
-                onPermissionsRequested: (paths) => permissionsDialog.show(paths)
+                onOpenWithRequested: (paths) => openWithDialog.get().show(paths)
+                onPermissionsRequested: (paths) => permissionsDialog.get().show(paths)
                 onOpenInNewTab: (p) => win.openTab(p, false)
                 onNavigateTo: (p) => win.fileModel.navigate(p)
 
@@ -1712,120 +1715,171 @@ ApplicationWindow {
         }
     }
 
-    QuickLook {
+    Lazy {
         id: quickLook
-        autoplay: win.autoplay
-        onStep: (dx, dy) => win.quickLookStep(dx, dy)
-        onOpenRequested: win.fileModel.activateSelection()
-        onOpenWithRequested: (p) => openWithDialog.show([p])
-        onClosed: win.focusView()
+        host: win.contentItem
+        QuickLook {
+            autoplay: win.autoplay
+            onStep: (dx, dy) => win.quickLookStep(dx, dy)
+            onOpenRequested: win.fileModel.activateSelection()
+            onOpenWithRequested: (p) => openWithDialog.get().show([p])
+            onClosed: win.focusView()
+        }
     }
-    InputDialog {
+    Lazy {
         id: inputDialog
-        onClosed: win.focusView()
+        host: win.contentItem
+        InputDialog {
+            onClosed: win.focusView()
+        }
     }
-    PasswordDialog {
+    Lazy {
         id: archivePass
-        actionText: "Open"
-        promptText: "This archive is password protected."
-        onAccepted: (id, pass) => {
-            const x = win.pendingExtract
-            if (x) FileOps.extract(x.archives, x.dest, x.intoFolder, pass, x.trashArchive)
-        }
-        onClosed: win.focusView()
-    }
-    PermissionsDialog {
-        id: permissionsDialog
-        onPickRequested: (items, x, y) => contextMenu.openAt(x, y, items)
-        onClosed: win.focusView()
-    }
-    SettingsDialog {
-        id: settingsDialog
-        app: win
-        onEditAction: (a) => actionDialog.show(a)
-        onShortcutsRequested: shortcutsDialog.show()
-        onClosed: win.focusView()
-    }
-    ShortcutsDialog {
-        id: shortcutsDialog
-        onClosed: win.focusView()
-        onResetAllRequested: confirmDialog.ask("Reset all shortcuts?", "Every command gets its default keys back. "
-            + "Custom actions keep theirs, unless a command needs the key.", "Reset",
-            () => { Shortcuts.resetAll(); dropClashes() })
-    }
-    ActionDialog {
-        id: actionDialog
-        onClosed: win.focusView()
-    }
-    DiskUsageDialog {
-        id: usageDialog
-        onShowRequested: (p) => { close(); win.showInFolder(p) }
-        onOpenRequested: (p) => Apps.openWithDefaults([p])
-        onTrashRequested: (p) => FileOps.trash([p])
-        onClosed: win.focusView()
-    }
-    CompareDialog {
-        id: compareDialog
-        keepReplaced: win.boolSetting("compare/keepReplaced", true)
-        onKeepReplacedChanged: Fs.setSetting("compare/keepReplaced", keepReplaced)
-        onShowRequested: (rel) => { close(); win.currentTab.reveal(rel) }
-        onCopyRequested: (plan, keep) => {
-            if (plan.pairs.length || plan.extras.length) FileOps.copyDifferences(plan.pairs, plan.extras, keep)
-            if (plan.skipped) {
-                snackbar.show((plan.skipped === 1 ? "1 item has" : plan.skipped + " items have") + " changed since the comparison, so "
-                              + (plan.skipped === 1 ? "it was" : "they were") + " left alone", false, true)
-                win.currentTab.filesChanged()
+        host: win.contentItem
+        PasswordDialog {
+            actionText: "Open"
+            promptText: "This archive is password protected."
+            onAccepted: (id, pass) => {
+                const x = win.pendingExtract
+                if (x) FileOps.extract(x.archives, x.dest, x.intoFolder, pass, x.trashArchive)
             }
+            onClosed: win.focusView()
         }
-        onClosed: win.focusView()
     }
-    DuplicatesDialog {
+    Lazy {
+        id: permissionsDialog
+        host: win.contentItem
+        PermissionsDialog {
+            onPickRequested: (items, x, y) => contextMenu.openAt(x, y, items)
+            onClosed: win.focusView()
+        }
+    }
+    Lazy {
+        id: settingsDialog
+        host: win.contentItem
+        SettingsDialog {
+            app: win
+            onEditAction: (a) => actionDialog.get().show(a)
+            onShortcutsRequested: shortcutsDialog.get().show()
+            onClosed: win.focusView()
+        }
+    }
+    Lazy {
+        id: shortcutsDialog
+        host: win.contentItem
+        ShortcutsDialog {
+            onClosed: win.focusView()
+            onResetAllRequested: confirmDialog.get().ask("Reset all shortcuts?", "Every command gets its default keys back. "
+                + "Custom actions keep theirs, unless a command needs the key.", "Reset",
+                () => { Shortcuts.resetAll(); dropClashes() })
+        }
+    }
+    Lazy {
+        id: actionDialog
+        host: win.contentItem
+        ActionDialog {
+            onClosed: win.focusView()
+        }
+    }
+    Lazy {
+        id: usageDialog
+        host: win.contentItem
+        DiskUsageDialog {
+            onShowRequested: (p) => { close(); win.showInFolder(p) }
+            onOpenRequested: (p) => Apps.openWithDefaults([p])
+            onTrashRequested: (p) => FileOps.trash([p])
+            onClosed: win.focusView()
+        }
+    }
+    Lazy {
+        id: compareDialog
+        host: win.contentItem
+        CompareDialog {
+            keepReplaced: win.boolSetting("compare/keepReplaced", true)
+            onKeepReplacedChanged: Fs.setSetting("compare/keepReplaced", keepReplaced)
+            onShowRequested: (rel) => { close(); win.currentTab.reveal(rel) }
+            onCopyRequested: (plan, keep) => {
+                if (plan.pairs.length || plan.extras.length) FileOps.copyDifferences(plan.pairs, plan.extras, keep)
+                if (plan.skipped) {
+                    snackbar.show((plan.skipped === 1 ? "1 item has" : plan.skipped + " items have") + " changed since the comparison, so "
+                                  + (plan.skipped === 1 ? "it was" : "they were") + " left alone", false, true)
+                    win.currentTab.filesChanged()
+                }
+            }
+            onClosed: win.focusView()
+        }
+    }
+    Lazy {
         id: duplicatesDialog
-        showHidden: win.showHidden
-        onShowRequested: (p) => { close(); win.showInFolder(p) }
-        onTrashRequested: (paths) => {
-            if (paths.length) FileOps.trash(paths)
-            else snackbar.show("Those files have changed since they were compared. Look again first", false, true)
+        host: win.contentItem
+        DuplicatesDialog {
+            showHidden: win.showHidden
+            onShowRequested: (p) => { close(); win.showInFolder(p) }
+            onTrashRequested: (paths) => {
+                if (paths.length) FileOps.trash(paths)
+                else snackbar.show("Those files have changed since they were compared. Look again first", false, true)
+            }
+            onClosed: win.focusView()
         }
-        onClosed: win.focusView()
     }
-    CompressDialog {
+    Lazy {
         id: compressDialog
-        onClosed: win.focusView()
-    }
-    BatchRenameDialog {
-        id: batchRename
-        onRenamed: (newPaths) => {
-            if (win.fileModel.isSearch) win.fileModel.pruneMissing()
-            else if (win.fileModel.isRecent) win.fileModel.refresh()
-            else win.fileModel.selectWhenReady(newPaths, false)
+        host: win.contentItem
+        CompressDialog {
+            onClosed: win.focusView()
         }
-        onClosed: win.focusView()
     }
-    ConnectDialog {
+    Lazy {
+        id: batchRename
+        host: win.contentItem
+        BatchRenameDialog {
+            onRenamed: (newPaths) => {
+                if (win.fileModel.isSearch) win.fileModel.pruneMissing()
+                else if (win.fileModel.isRecent) win.fileModel.refresh()
+                else win.fileModel.selectWhenReady(newPaths, false)
+            }
+            onClosed: win.focusView()
+        }
+    }
+    Lazy {
         id: connectDialog
-        onClosed: win.focusView()
+        host: win.contentItem
+        ConnectDialog {
+            onClosed: win.focusView()
+        }
     }
-    ServerLoginDialog { id: serverLogin }
-    ServerQuestionDialog { id: serverQuestion }
-    PasswordDialog {
+    Lazy { id: serverLogin; host: win.contentItem; ServerLoginDialog {} }
+    Lazy { id: serverQuestion; host: win.contentItem; ServerQuestionDialog {} }
+    Lazy {
         id: passwordDialog
-        onAccepted: (id, pass) => { win.pendingDriveOpen = id; Drives.unlock(id, pass) }
+        host: win.contentItem
+        PasswordDialog {
+            onAccepted: (id, pass) => { win.pendingDriveOpen = id; Drives.unlock(id, pass) }
+        }
     }
-    OpenWithDialog {
+    Lazy {
         id: openWithDialog
-        onClosed: win.focusView()
+        host: win.contentItem
+        OpenWithDialog {
+            onClosed: win.focusView()
+        }
     }
     ContextMenu {
         id: contextMenu
         onClosed: if (win.currentView && !win.currentView.renamingPath) win.focusView()
     }
-    ConflictDialog {
+    Lazy {
         id: conflictDialog
-        onClosed: win.focusView()
+        host: win.contentItem
+        ConflictDialog {
+            onClosed: win.focusView()
+        }
     }
-    ConfirmDialog {
+    Lazy {
         id: confirmDialog
-        onClosed: win.focusView()
+        host: win.contentItem
+        ConfirmDialog {
+            onClosed: win.focusView()
+        }
     }
 }

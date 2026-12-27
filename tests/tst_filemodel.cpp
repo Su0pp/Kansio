@@ -1,8 +1,11 @@
 #include "filemodel.h"
 #include "fileops.h"
+#include "fshelper.h"
 #include "helpers.h"
 
 #include <QDateTime>
+#include <QFileInfo>
+#include <QRandomGenerator>
 #include <QSignalSpy>
 #include <sys/time.h>
 
@@ -174,6 +177,136 @@ private slots:
         QTRY_COMPARE(shown(), QStringLiteral("Today: a b c"));
         QFile::remove(m_dir->filePath("b"));
         QTRY_COMPARE(shown(), QStringLiteral("Today: a c"));
+    }
+    // The rows a view keeps from the model's signals alone have to end up the same as the
+    // model's, whatever changes between two looks at the folder.
+    void viewsKeepUp_data()
+    {
+        QTest::addColumn<int>("sortKey");
+        QTest::addColumn<int>("groupBy");
+        QTest::newRow("by name") << int(FileModel::SortName) << int(FileModel::GroupNone);
+        QTest::newRow("by date") << int(FileModel::SortModified) << int(FileModel::GroupNone);
+        QTest::newRow("by size, grouped by date") << int(FileModel::SortSize) << int(FileModel::GroupDate);
+        QTest::newRow("grouped by type") << int(FileModel::SortName) << int(FileModel::GroupType);
+    }
+    void viewsKeepUp()
+    {
+        QFETCH(int, sortKey);
+        QFETCH(int, groupBy);
+        FileModel &m = *m_model;
+        m.setSortKey(sortKey);
+        m.setGroupBy(groupBy);
+        const QStringList ends{"txt", "png", "zip"};
+        auto file = [&](int i) { return QString("f%1.%2").arg(i).arg(ends[i % 3]); };
+        for (int i = 0; i < 40; ++i)
+            put(file(i), i % 9);
+        open();
+
+        auto row = [&](int i) {
+            const QModelIndex x = m.index(i);
+            return x.data(FileModel::NameRole).toString() + ' ' + x.data(FileModel::SizeRole).toString() + ' '
+                 + x.data(FileModel::ModifiedRole).toString();
+        };
+        QStringList view;
+        int resets = 0;
+        auto all = [&] { view.clear(); for (int i = 0; i < m.rowCount(); ++i) view << row(i); };
+        all();
+        connect(&m, &QAbstractItemModel::modelReset, this, [&] { ++resets; all(); });
+        connect(&m, &QAbstractItemModel::rowsInserted, this, [&](const QModelIndex &, int a, int b) {
+            for (int i = a; i <= b; ++i) view.insert(i, row(i));
+        });
+        connect(&m, &QAbstractItemModel::rowsRemoved, this, [&](const QModelIndex &, int a, int b) {
+            view.remove(a, b - a + 1);
+        });
+        connect(&m, &QAbstractItemModel::dataChanged, this, [&](const QModelIndex &a, const QModelIndex &b, const QList<int> &roles) {
+            if (roles.isEmpty()) for (int i = a.row(); i <= b.row(); ++i) view[i] = row(i);
+        });
+
+        QRandomGenerator random(7); // the same every time
+        for (int round = 0; round < 25; ++round) {
+            const int changes = int(random.bounded(6));
+            for (int c = 0; c < changes; ++c) {
+                const QString name = file(int(random.bounded(60)));
+                switch (random.bounded(3)) {
+                case 0: QFile::remove(m_dir->filePath(name)); break;
+                case 1: put(name, int(random.bounded(40))); break;
+                default: ::put(m_dir->filePath(name), QByteArray(int(random.bounded(5000)), 'x')); break;
+                }
+            }
+            // One refresh of our own; the watcher's may come in between as well.
+            QSignalSpy done(&m, &FileModel::countChanged);
+            m.refresh();
+            QVERIFY(done.wait(5000));
+            // What a new model makes of the folder is what this one has to show.
+            FileModel fresh;
+            fresh.setSortKey(sortKey);
+            fresh.setGroupBy(groupBy);
+            QSignalSpy loaded(&fresh, &FileModel::folderLoaded);
+            fresh.navigate(m_dir->path());
+            QVERIFY(loaded.wait(5000));
+            QTRY_COMPARE(m.names(), fresh.names());
+            QCOMPARE(m.groups(), fresh.groups());
+            QStringList now;
+            for (int i = 0; i < m.rowCount(); ++i) now << row(i);
+            QCOMPARE(view, now);
+        }
+        QCOMPARE(resets, 0); // few changes: rows come and go one by one
+    }
+    // Names, links, permissions and the like, read the way they always were.
+    void whatFilesAre()
+    {
+        const QDir d(m_dir->path());
+        put("a.tar.GZ");
+        put(".bashrc");
+        put(".hidden.conf");
+        put("run.sh");
+        put("no-suffix.");
+        QFile::setPermissions(d.filePath("run.sh"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QVERIFY(QFile::link(d.filePath("run.sh"), d.filePath("link-to-file")));
+        QVERIFY(QFile::link(d.filePath("nowhere"), d.filePath("broken")));
+        d.mkpath("sub/one");
+        d.mkpath("sub/two");
+        QVERIFY(QFile::link(d.filePath("sub"), d.filePath("link-to-dir")));
+        const QByteArray odd = QFile::encodeName(m_dir->path()) + "/\xc3\xa4 \n%41";
+        QFile f(QFile::decodeName(odd));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+        m_model->setShowHidden(true);
+        open();
+        QCOMPARE(m_model->rowCount(), 10);
+        for (int i = 0; i < m_model->rowCount(); ++i) {
+            const FileEntry &e = *m_model->entry(i);
+            const QFileInfo fi(e.path);
+            QCOMPARE(e.path, d.filePath(e.name));
+            QCOMPARE(e.isLink, fi.isSymLink());
+            QCOMPARE(e.isDir, fi.isDir());
+            QCOMPARE(e.isHidden, e.name.startsWith('.'));
+            QCOMPARE(e.isExec, !fi.isDir() && fi.isExecutable());
+            // A link that leads nowhere has no date
+            QCOMPARE(e.mtime, fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : 0);
+            if (!e.isDir)
+                QCOMPARE(e.size, fi.size());
+            QCOMPARE(e.childCount, e.isDir ? 2 : -1);
+        }
+        auto suffix = [&](const QString &n) { return m_model->entry(m_model->indexOfPath(d.filePath(n)))->suffix; };
+        QCOMPARE(suffix("a.tar.GZ"), QStringLiteral("gz"));
+        QCOMPARE(suffix(".bashrc"), QString());
+        QCOMPARE(suffix(".hidden.conf"), QStringLiteral("conf"));
+        QCOMPARE(suffix("no-suffix."), QString());
+    }
+    void naturalOrder()
+    {
+        const QStringList sorted{"1", "2a", "2B", "10", "010b", "a", "A2", "a10", "Äa", "b", "ä b"};
+        for (const QString &a : sorted) {
+            QCOMPARE(FsHelper::naturalCompare(a, a), 0);
+            for (const QString &b : sorted)
+                QCOMPARE(FsHelper::naturalCompare(a, b), -FsHelper::naturalCompare(b, a));
+        }
+        QVERIFY(FsHelper::naturalCompare("a2", "A10") < 0);
+        QVERIFY(FsHelper::naturalCompare("File 09", "file 10") < 0);
+        QVERIFY(FsHelper::naturalCompare("b", "ä") < 0);
+        QCOMPARE(FsHelper::naturalCompare("Äiti", "äITI"), 0);
+        QVERIFY(FsHelper::naturalCompare("Z", "_") > 0); // letters fold to small ones: _ comes first
     }
     void entry()
     {

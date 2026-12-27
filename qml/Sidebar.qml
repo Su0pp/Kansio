@@ -68,12 +68,14 @@ Item {
 
     // Drives come and go (USB sticks), bookmarks can be edited by other apps.
     Timer {
-        interval: 4000
+        interval: Qt.application.active ? 4000 : 15000
         running: true
         repeat: true
         onTriggered: {
-            root.bookmarks = Fs.bookmarks()
-            root.drives = Fs.drives()
+            // Only what's different: a new list makes all its rows again.
+            const b = Fs.bookmarks(), d = Fs.drives()
+            if (JSON.stringify(b) !== JSON.stringify(root.bookmarks)) root.bookmarks = b
+            if (JSON.stringify(d) !== JSON.stringify(root.drives)) root.drives = d
             root.trashCount = Fs.trashCount()
         }
     }

@@ -20,8 +20,7 @@ Item {
         && !folderLike && Icons.mayHaveThumb(kind)
     readonly property bool hasThumb: thumb.status === Image.Ready && thumb.implicitWidth > 1
 
-    readonly property bool folderLike: ["folder", "home", "desktop", "documents", "downloads",
-                                        "music", "pictures", "videos"].indexOf(kind) >= 0
+    readonly property bool folderLike: Icons.folderKinds[kind] === true
     readonly property color accent: Icons.color(kind)
 
     implicitWidth: size

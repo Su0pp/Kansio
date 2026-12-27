@@ -249,6 +249,8 @@ QImage Thumbnails::get(const QString &path, int size)
     const QFileInfo fi(path);
     if (!fi.isFile() || !fi.isReadable())
         return {};
+    if (fi.size() == 0) // nothing to show, and nothing to remember
+        return {};
 
     const QString root = cacheRoot();
     const QString uri = QString::fromUtf8(QUrl::fromLocalFile(fi.absoluteFilePath()).toEncoded());

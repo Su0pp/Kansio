@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QDate>
 #include <QElapsedTimer>
@@ -15,21 +16,34 @@
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
+#include <dirent.h>
+#include <fcntl.h>
+#include <memory>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
 
 namespace {
 
 int naturalCompare(const QString &a, const QString &b) { return FsHelper::naturalCompare(a, b); }
 
-int countChildren(const QString &dirPath)
+struct DirCloser {
+    void operator()(DIR *d) const { ::closedir(d); }
+};
+using DirHandle = std::unique_ptr<DIR, DirCloser>;
+
+// Cheap count of non-hidden entries, capped so huge folders stay fast.
+int countChildren(const DirHandle &dir)
 {
-    // Cheap count of non-hidden entries, capped so huge folders stay fast.
-    QDirIterator it(dirPath, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System);
     int n = 0;
-    while (it.hasNext() && n < 10000) {
-        it.next();
-        ++n;
-    }
+    while (const dirent *d = dir && n < 10000 ? ::readdir(dir.get()) : nullptr)
+        if (d->d_name[0] != '.')
+            ++n;
     return n;
+}
+int countChildren(const QString &path)
+{
+    return countChildren(DirHandle(::opendir(QFile::encodeName(path).constData())));
 }
 
 DirListing listTrash(int generation)
@@ -148,27 +162,42 @@ DirListing listDirectory(const QString &path, int generation, QHash<QString, QSt
     // Phones and network shares: counting what's in every subfolder means listing each
     // one over the wire before the folder can show. Skip it there ("—" in the list view).
     const bool slow = FsHelper::isSlowFs(path);
-    QDir dir(path);
-    const auto infos = dir.entryInfoList(
-        QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::NoSort);
-    out.entries.reserve(infos.size());
-    for (const QFileInfo &fi : infos) {
+    // Straight from the system: QDir and QFileInfo would look at everything several times.
+    const DirHandle dir(::opendir(QFile::encodeName(path).constData()));
+    if (!dir) {
+        out.error = QStringLiteral("This folder can't be opened");
+        return out;
+    }
+    const int fd = ::dirfd(dir.get());
+    const QString prefix = path.endsWith(QLatin1Char('/')) ? path : path + QLatin1Char('/');
+    while (const dirent *d = ::readdir(dir.get())) {
+        const char *raw = d->d_name;
+        if (raw[0] == '.' && (raw[1] == 0 || (raw[1] == '.' && raw[2] == 0)))
+            continue;
+        struct stat st {};
+        if (::fstatat(fd, raw, &st, AT_SYMLINK_NOFOLLOW) != 0)
+            continue; // gone meanwhile
         FileEntry e;
-        e.name = fi.fileName();
-        e.path = fi.absoluteFilePath();
-        e.isLink = fi.isSymLink();
-        e.isDir = fi.isDir(); // follows symlinks
-        e.isHidden = e.name.startsWith(QLatin1Char('.'));
-        e.mtime = fi.lastModified().toMSecsSinceEpoch();
+        e.isLink = S_ISLNK(st.st_mode);
+        if (e.isLink && ::fstatat(fd, raw, &st, 0) != 0)
+            st = {}; // leads nowhere
+        e.name = QFile::decodeName(raw);
+        e.path = prefix + e.name;
+        e.isDir = S_ISDIR(st.st_mode);
+        e.isHidden = raw[0] == '.';
+        e.mtime = qint64(st.st_mtim.tv_sec) * 1000 + st.st_mtim.tv_nsec / 1000000;
         if (e.isDir) {
             e.special = specials.value(e.path);
-            e.childCount = slow || !fi.isReadable() ? -1 : countChildren(e.path);
+            if (!slow)
+                if (const DirHandle inside{::opendir(QFile::encodeName(e.path).constData())})
+                    e.childCount = countChildren(inside);
         } else {
-            e.size = fi.size();
+            e.size = st.st_size;
             // ".bashrc" has no extension; only treat text after a later dot as one.
-            e.suffix = (e.isHidden && e.name.indexOf(QLatin1Char('.'), 1) < 0)
-                ? QString() : fi.suffix().toLower();
-            e.isExec = fi.isExecutable() && fi.isFile();
+            const qsizetype dot = e.name.lastIndexOf(QLatin1Char('.'));
+            if (dot > (e.isHidden ? 0 : -1))
+                e.suffix = e.name.mid(dot + 1).toLower();
+            e.isExec = S_ISREG(st.st_mode) && (st.st_mode & 0111) && ::faccessat(fd, raw, X_OK, 0) == 0;
         }
         out.entries.push_back(std::move(e));
     }
@@ -449,17 +478,22 @@ void FileModel::onListingReady()
 
 void FileModel::watch(const QString &path)
 {
-    const QStringList dirs = m_fsWatcher.directories();
-    if (!dirs.isEmpty())
-        m_fsWatcher.removePaths(dirs);
+    QStringList wanted;
     if (FsHelper::isTrashPath(path)) {
         for (const QString &td : FsHelper::trashDirs())
-            m_fsWatcher.addPaths({td + QStringLiteral("/files"), td + QStringLiteral("/info")});
+            wanted << td + QStringLiteral("/files") << td + QStringLiteral("/info");
     } else if (FsHelper::isRecentPath(path)) {
-        m_fsWatcher.addPath(QFileInfo(Recent::file()).absolutePath());
+        wanted << QFileInfo(Recent::file()).absolutePath();
     } else if (!path.isEmpty()) {
-        m_fsWatcher.addPath(path);
+        wanted << path;
     }
+    const QStringList dirs = m_fsWatcher.directories();
+    if (dirs == wanted)
+        return; // a refresh: nothing that happens meanwhile is missed
+    if (!dirs.isEmpty())
+        m_fsWatcher.removePaths(dirs);
+    if (!wanted.isEmpty())
+        m_fsWatcher.addPaths(wanted);
 }
 
 // ---------------------------------------------------------------- groups
@@ -597,23 +631,28 @@ QVector<FileEntry> FileModel::buildVisible()
 {
     if (m_groupBy == GroupDate)
         m_dates = DateGroups(QDateTime::currentDateTime(), QLocale().firstDayOfWeek());
-    QVector<FileEntry> v;
-    v.reserve(m_all.size());
-    for (const FileEntry &e : m_all) {
+    // Sorted by pointer and copied once, in order: entries are too big to be moved around.
+    std::vector<const FileEntry *> v;
+    v.reserve(size_t(m_all.size()));
+    for (FileEntry &e : m_all) {
         if (!m_showHidden && e.isHidden)
             continue;
         if (!m_filter.isEmpty() && !e.name.contains(m_filter, Qt::CaseInsensitive))
             continue;
         if (!passesPick(e))
             continue;
-        v.push_back(e);
-        v.last().group = m_groupBy == GroupDate ? m_dates.of(e.mtime)
+        v.push_back(&e);
+        e.group = m_groupBy == GroupDate ? m_dates.of(e.mtime)
                        : m_groupBy == GroupType ? typeGroup(e) : 0;
     }
-    std::sort(v.begin(), v.end(), [this](const FileEntry &a, const FileEntry &b) {
-        return lessThan(a, b);
+    std::sort(v.begin(), v.end(), [this](const FileEntry *a, const FileEntry *b) {
+        return lessThan(*a, *b);
     });
-    return v;
+    QVector<FileEntry> out;
+    out.reserve(qsizetype(v.size()));
+    for (const FileEntry *e : v)
+        out.push_back(*e);
+    return out;
 }
 
 void FileModel::resetVisible()
@@ -631,26 +670,41 @@ void FileModel::mergeVisible()
 {
     const QDate day = m_dates.day();
     QVector<FileEntry> next = buildVisible();
-    QSet<QString> nextPaths;
-    nextPaths.reserve(next.size());
-    for (const FileEntry &e : next)
-        nextPaths.insert(e.path);
+    const bool sameDay = m_groupBy != GroupDate || day == m_dates.day();
 
+    // Usually next to nothing has changed. Only what's between the parts that are the same at
+    // both ends needs a closer look.
+    const auto update = [this](qsizetype row, const FileEntry &n) {
+        if (m_visible.at(row).sameData(n))
+            return;
+        m_visible[row] = n;
+        const QModelIndex idx = index(int(row));
+        emit dataChanged(idx, idx);
+    };
+    qsizetype head = 0, tail = 0;
+    const qsizetype shorter = std::min(m_visible.size(), next.size());
+    while (head < shorter && m_visible.at(head).path == next.at(head).path)
+        ++head;
+    while (tail < shorter - head
+           && m_visible.at(m_visible.size() - 1 - tail).path == next.at(next.size() - 1 - tail).path)
+        ++tail;
+
+    QSet<QString> nextPaths, oldPaths;
+    for (qsizetype k = head; k < next.size() - tail; ++k)
+        nextPaths.insert(next.at(k).path);
     // Lots of rows coming or going at once (e.g. an extract finishing): replace the
     // list instead; per-row animations for that many items just look like a glitch.
     int changes = 0;
-    QSet<QString> oldPaths;
-    oldPaths.reserve(m_visible.size());
-    for (const FileEntry &e : m_visible) {
-        oldPaths.insert(e.path);
-        if (!nextPaths.contains(e.path))
+    for (qsizetype k = head; k < m_visible.size() - tail; ++k) {
+        oldPaths.insert(m_visible.at(k).path);
+        if (!nextPaths.contains(m_visible.at(k).path))
             ++changes;
     }
-    for (const FileEntry &e : next)
-        if (!oldPaths.contains(e.path))
+    for (const QString &p : std::as_const(nextPaths))
+        if (!oldPaths.contains(p))
             ++changes;
     // After midnight every date group is another one.
-    if (changes > 12 || (m_groupBy == GroupDate && day != m_dates.day())) {
+    if (changes > 12 || !sameDay) {
         beginResetModel();
         m_visible = std::move(next);
         endResetModel();
@@ -659,16 +713,18 @@ void FileModel::mergeVisible()
         return;
     }
 
-    int i = 0, j = 0;
-    while (i < m_visible.size() && j < next.size()) {
+    for (qsizetype k = 0; k < head; ++k)
+        update(k, next.at(k));
+    for (qsizetype k = 1; k <= tail; ++k)
+        update(m_visible.size() - k, next.at(next.size() - k));
+
+    int i = int(head);
+    qsizetype j = head;
+    while (i < m_visible.size() - tail && j < next.size() - tail) {
         const FileEntry &o = m_visible.at(i);
         const FileEntry &n = next.at(j);
         if (o.path == n.path) {
-            if (!o.sameData(n)) {
-                m_visible[i] = n;
-                const QModelIndex idx = index(i);
-                emit dataChanged(idx, idx);
-            }
+            update(i, n);
             ++i;
             ++j;
         } else if (!nextPaths.contains(o.path) || lessThan(o, n)) {
@@ -683,15 +739,15 @@ void FileModel::mergeVisible()
             ++j;
         }
     }
-    if (i < m_visible.size()) {
-        beginRemoveRows({}, i, m_visible.size() - 1);
-        m_visible.resize(i);
+    if (const int end = int(m_visible.size() - tail); i < end) {
+        beginRemoveRows({}, i, end - 1);
+        m_visible.remove(i, end - i);
         endRemoveRows();
     }
-    if (j < next.size()) {
-        beginInsertRows({}, m_visible.size(), m_visible.size() + (next.size() - j) - 1);
-        for (; j < next.size(); ++j)
-            m_visible.push_back(next.at(j));
+    if (const int more = int(next.size() - tail - j); more > 0) {
+        beginInsertRows({}, i, i + more - 1);
+        for (int k = 0; k < more; ++k)
+            m_visible.insert(i + k, next.at(j + k));
         endInsertRows();
     }
     updateGroups();

@@ -80,6 +80,7 @@ set(KANSIO_QML
     MediaView.qml
     ActionDialog.qml
     KeyChips.qml
+    Lazy.qml
     ShortcutsDialog.qml
     TipM3.qml
     GitBadge.qml

@@ -183,13 +183,28 @@ QtObject {
         frag: "code", vert: "code", cmake: "code", mk: "code", nix: "code", pl: "code", r: "code"
     })
 
+    // suffix -> kind, from the lists above. Looked up for every item that scrolls into view.
+    readonly property var bySuffix: {
+        const m = Object.create(null)
+        for (const k in groups)
+            for (const s of groups[k]) if (!m[s]) m[s] = k
+        for (const s in langs) m[s] = langs[s]
+        m.pdf = "pdf"
+        return m
+    }
+    readonly property var noThumb: {
+        const m = Object.create(null)
+        for (const k of ["text", "md", "json", "code", "config", "shell", "key", "db", "file-text"]) m[k] = true
+        for (const s in langs) m[langs[s]] = true
+        return m
+    }
+    readonly property var folderKinds: ({ folder: true, home: true, desktop: true, documents: true, downloads: true,
+                                          music: true, pictures: true, videos: true })
+
     function kindOf(isDir, special, suffix, isExec, name) {
         if (isDir) return special && special.length ? special : "folder"
-        if (suffix === "pdf") return "pdf"
-        const lang = langs[suffix]
-        if (lang) return lang
-        for (const k in groups)
-            if (groups[k].indexOf(suffix) >= 0) return k
+        const known = bySuffix[suffix]
+        if (known) return known
         const lower = (name || "").toLowerCase()
         if (lower === "makefile" || lower === "cmakelists.txt" || lower === "dockerfile"
                 || lower === "pkgbuild" || lower === "justfile") return "code"
@@ -277,11 +292,7 @@ QtObject {
 
     // Plain text and source files never get a picture; everything else is worth asking
     // for once (a miss is remembered in the thumbnail cache's fail folder).
-    function mayHaveThumb(kind) {
-        if (["text", "md", "json", "code", "config", "shell", "key", "db", "file-text"].indexOf(kind) >= 0) return false
-        for (const s in langs) if (langs[s] === kind) return false
-        return true
-    }
+    function mayHaveThumb(kind) { return !noThumb[kind] }
 
     function kindLabel(kind, suffix) {
         switch (kind) {

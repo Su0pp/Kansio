@@ -26,6 +26,7 @@
 #include <QTextTable>
 
 #include <algorithm>
+#include <dirent.h>
 #include <unistd.h>
 
 FsHelper::FsHelper(QObject *parent)
@@ -236,18 +237,54 @@ bool FsHelper::reorderBookmarks(const QStringList &paths)
     return writeBookmarkLines(lines);
 }
 
+namespace {
+
+struct Mount {
+    QString path, type;
+};
+
+// What's mounted where, from one read of the kernel's list. QStorageInfo::mountedVolumes()
+// reads that list again for every entry in it, and asks each one how full it is, which
+// waits for network shares that have gone away.
+QList<Mount> readMounts()
+{
+    QList<Mount> out;
+    QFile f(QStringLiteral("/proc/self/mounts"));
+    if (!f.open(QIODevice::ReadOnly))
+        return out;
+    for (const QByteArray &line : f.readAll().split('\n')) {
+        const QList<QByteArray> p = line.split(' ');
+        if (p.size() < 3)
+            continue;
+        QByteArray path;
+        for (qsizetype i = 0; i < p[1].size(); ++i) {
+            bool ok = false;
+            const int code = p[1][i] == '\\' ? p[1].mid(i + 1, 3).toInt(&ok, 8) : 0; // \040 is a space
+            path += ok ? char(code) : p[1][i];
+            i += ok ? 3 : 0;
+        }
+        out.append({QFile::decodeName(path), QString::fromLatin1(p[2])});
+    }
+    return out;
+}
+
+} // namespace
+
 QVariantList FsHelper::drives() const
 {
     QVariantList out;
-    const auto vols = QStorageInfo::mountedVolumes();
-    for (const QStorageInfo &v : vols) {
-        if (!v.isValid() || !v.isReady())
-            continue;
-        const QString root = v.rootPath();
+    QSet<QString> seen;
+    for (const Mount &m : readMounts()) {
+        const QString &root = m.path;
         const bool isRoot = root == QLatin1String("/");
         const bool removable = root.startsWith(QLatin1String("/run/media/"))
             || root.startsWith(QLatin1String("/media/")) || root.startsWith(QLatin1String("/mnt/"));
-        if (!isRoot && !removable)
+        // autofs: only a promise to mount something there; looking would do it
+        if ((!isRoot && !removable) || m.type == QLatin1String("autofs") || seen.contains(root))
+            continue;
+        seen.insert(root);
+        const QStorageInfo v(root);
+        if (!v.isValid() || !v.isReady())
             continue;
         QString name = isRoot ? QStringLiteral("System") : v.displayName();
         if (name.isEmpty() || name == root)
@@ -270,10 +307,18 @@ QStringList FsHelper::trashDirs()
     if (QFileInfo(home + QStringLiteral("/files")).isDir())
         out << home;
     const QString uid = QString::number(::getuid());
-    for (const QStorageInfo &v : QStorageInfo::mountedVolumes()) {
-        if (!v.isValid() || !v.isReady())
+    // Nobody's trash is on these.
+    static const QSet<QString> none{
+        QStringLiteral("proc"), QStringLiteral("sysfs"), QStringLiteral("devtmpfs"), QStringLiteral("devpts"),
+        QStringLiteral("cgroup"), QStringLiteral("cgroup2"), QStringLiteral("securityfs"), QStringLiteral("efivarfs"),
+        QStringLiteral("debugfs"), QStringLiteral("tracefs"), QStringLiteral("configfs"), QStringLiteral("fusectl"),
+        QStringLiteral("pstore"), QStringLiteral("bpf"), QStringLiteral("mqueue"), QStringLiteral("hugetlbfs"),
+        QStringLiteral("binfmt_misc"), QStringLiteral("autofs"), QStringLiteral("ramfs"), QStringLiteral("nsfs"),
+        QStringLiteral("squashfs"), QStringLiteral("rpc_pipefs"), QStringLiteral("fuse.portal")};
+    for (const Mount &m : readMounts()) {
+        if (none.contains(m.type))
             continue;
-        QString root = v.rootPath();
+        QString root = m.path;
         if (root.endsWith(QLatin1Char('/')))
             root.chop(1);
         for (const QString &cand : {root + QStringLiteral("/.Trash-") + uid,
@@ -293,8 +338,13 @@ QStringList FsHelper::trashDirs()
 int FsHelper::trashCount() const
 {
     int n = 0;
-    for (const QString &d : trashDirs())
-        n += QDir(d + QStringLiteral("/info")).entryList({QStringLiteral("*.trashinfo")}, QDir::Files | QDir::Hidden).size();
+    for (const QString &d : trashDirs()) {
+        DIR *dir = ::opendir(QFile::encodeName(d + QStringLiteral("/info")).constData());
+        while (const dirent *e = dir ? ::readdir(dir) : nullptr)
+            n += QByteArrayView(e->d_name).endsWith(".trashinfo");
+        if (dir)
+            ::closedir(dir);
+    }
     return n;
 }
 
@@ -340,34 +390,24 @@ bool FsHelper::hasProgram(const QString &name) const
 
 bool FsHelper::isSlowFs(const QString &path)
 {
-    // /proc/mounts, re-read at most every two seconds; longest mount point wins.
+    // The list is read at most every two seconds; the longest mount point wins.
     static QMutex mutex;
-    static QList<QPair<QString, QString>> mounts; // mount point, type
+    static QList<Mount> mounts;
     static qint64 readAt = 0;
     QMutexLocker lock(&mutex);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - readAt > 2000) {
         readAt = now;
-        mounts.clear();
-        QFile f(QStringLiteral("/proc/mounts"));
-        if (f.open(QIODevice::ReadOnly)) {
-            for (const QByteArray &line : f.readAll().split('\n')) {
-                const QList<QByteArray> p = line.split(' ');
-                if (p.size() < 3) continue;
-                QString mp = QString::fromUtf8(p[1]);
-                mp.replace(QLatin1String("\\040"), QLatin1String(" "));
-                mounts.append({ mp, QString::fromUtf8(p[2]) });
-            }
-        }
+        mounts = readMounts();
     }
     QString type;
     int best = -1;
-    for (const auto &m : std::as_const(mounts)) {
-        const QString &mp = m.first;
+    for (const Mount &m : std::as_const(mounts)) {
+        const QString &mp = m.path;
         if ((path == mp || path.startsWith(mp.endsWith(QLatin1Char('/')) ? mp : mp + QLatin1Char('/')))
             && mp.size() > best) {
             best = int(mp.size());
-            type = m.second;
+            type = m.type;
         }
     }
     static const QStringList slow{ QStringLiteral("fuse.gvfsd-fuse"), QStringLiteral("fuse.sshfs"),
@@ -484,6 +524,8 @@ QString FsHelper::formatSize(qint64 bytes) const
 
 QString FsHelper::formatDate(qint64 msecs) const
 {
+    if (msecs == 0) // a link that leads nowhere
+        return QStringLiteral("—");
     const QDateTime dt = QDateTime::fromMSecsSinceEpoch(msecs);
     const QDate today = QDate::currentDate();
     const QLocale en(QLocale::English, QLocale::UnitedKingdom);
@@ -499,6 +541,8 @@ QString FsHelper::formatDate(qint64 msecs) const
 
 QString FsHelper::formatDateLong(qint64 msecs) const
 {
+    if (msecs == 0) // a link that leads nowhere
+        return QStringLiteral("—");
     const QLocale en(QLocale::English, QLocale::UnitedKingdom);
     return en.toString(QDateTime::fromMSecsSinceEpoch(msecs),
                        QStringLiteral("dddd d MMMM yyyy, HH:mm"));
@@ -585,24 +629,41 @@ QString FsHelper::dragIconUrl(const QStringList &paths, const QString &glyph, co
 
 // Natural, case-insensitive compare ("file2" < "file10") that doesn't depend on
 // the locale (QCollator's numeric mode silently stops working under LANG=C).
-int FsHelper::naturalCompare(const QString &a, const QString &b)
+namespace {
+
+// Sorting a big folder asks these millions of times, and nearly always about ASCII.
+inline bool isDigit(QChar c)
 {
-    const int na = a.size(), nb = b.size();
-    int i = 0, j = 0;
+    const char16_t u = c.unicode();
+    return u < 128 ? u >= u'0' && u <= u'9' : c.isDigit();
+}
+inline char16_t folded(QChar c)
+{
+    const char16_t u = c.unicode();
+    return u < 128 ? (u >= u'A' && u <= u'Z' ? char16_t(u + 32) : u) : c.toCaseFolded().unicode();
+}
+
+} // namespace
+
+int FsHelper::naturalCompare(const QString &sa, const QString &sb)
+{
+    const QStringView a(sa), b(sb);
+    const qsizetype na = a.size(), nb = b.size();
+    qsizetype i = 0, j = 0;
     while (i < na && j < nb) {
         const QChar ca = a.at(i), cb = b.at(j);
-        if (ca.isDigit() && cb.isDigit()) {
+        if (isDigit(ca) && isDigit(cb)) {
             // Compare whole digit runs as numbers: skip leading zeros, then length, then digits.
-            int si = i, sj = j;
+            qsizetype si = i, sj = j;
             while (si < na && a.at(si) == QLatin1Char('0')) ++si;
             while (sj < nb && b.at(sj) == QLatin1Char('0')) ++sj;
-            int ei = si, ej = sj;
-            while (ei < na && a.at(ei).isDigit()) ++ei;
-            while (ej < nb && b.at(ej).isDigit()) ++ej;
-            const int la = ei - si, lb = ej - sj;
+            qsizetype ei = si, ej = sj;
+            while (ei < na && isDigit(a.at(ei))) ++ei;
+            while (ej < nb && isDigit(b.at(ej))) ++ej;
+            const qsizetype la = ei - si, lb = ej - sj;
             if (la != lb)
                 return la < lb ? -1 : 1;
-            for (int k = 0; k < la; ++k) {
+            for (qsizetype k = 0; k < la; ++k) {
                 const QChar x = a.at(si + k), y = b.at(sj + k);
                 if (x != y)
                     return x < y ? -1 : 1;
@@ -611,7 +672,7 @@ int FsHelper::naturalCompare(const QString &a, const QString &b)
             j = ej;
             continue;
         }
-        const QChar fa = ca.toCaseFolded(), fb = cb.toCaseFolded();
+        const char16_t fa = folded(ca), fb = folded(cb);
         if (fa != fb)
             return fa < fb ? -1 : 1;
         ++i;

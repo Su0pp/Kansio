@@ -39,6 +39,8 @@ struct FileEntry {
     }
 };
 
+Q_DECLARE_TYPEINFO(FileEntry, Q_RELOCATABLE_TYPE); // a row in or out of a big list moves the rest at once
+
 // "Today", "Last week" ... as seen from `now`, newest first.
 class DateGroups
 {
