@@ -304,7 +304,7 @@ private slots:
     }
     void goingAwayWhileComparing()
     {
-        l = "/usr";
+        l = bigFolder();
         r = "/etc";
         QCOMPARE(m_cmp->start(l, r, false, true), QString());
         m_cmp->stop();

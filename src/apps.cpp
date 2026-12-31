@@ -1,4 +1,5 @@
 #include "apps.h"
+#include "outside.h"
 #include "recent.h"
 
 #include <QCoreApplication>
@@ -604,7 +605,7 @@ bool Apps::launch(const QString &appId, const QStringList &paths)
             cmd = t + cmd;
         }
         const QString program = cmd.takeFirst();
-        ok &= QProcess::startDetached(program, cmd, workDir);
+        ok &= Outside::start(program, cmd, workDir);
     }
     if (!ok)
         emit message(QStringLiteral("Couldn't start %1").arg(it->name), true);

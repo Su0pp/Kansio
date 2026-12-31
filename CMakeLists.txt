@@ -111,6 +111,7 @@ qt_add_qml_module(kansio
         src/apps.h src/apps.cpp
         src/actions.h src/actions.cpp
         src/shortcuts.h src/shortcuts.cpp
+        src/outside.h src/outside.cpp
         src/git.h src/git.cpp
         src/diskscan.h src/diskscan.cpp
         src/compare.h src/compare.cpp

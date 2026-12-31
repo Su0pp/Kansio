@@ -1,4 +1,5 @@
 #include "fileops.h"
+#include "outside.h"
 #include "fshelper.h"
 
 #include <QClipboard>
@@ -3264,7 +3265,7 @@ bool FileOps::openTerminal(const QString &dir)
         QStringList args;
         if (c == QLatin1String("wezterm"))
             args << QStringLiteral("start") << QStringLiteral("--cwd") << dir;
-        if (QProcess::startDetached(exe, args, dir))
+        if (Outside::start(exe, args, dir))
             return true;
     }
     emit message(QStringLiteral("No terminal found. Set $TERMINAL to your terminal."), false, true);
@@ -3433,6 +3434,8 @@ void FileOps::changePermissionsAsAdmin(const QStringList &paths, int mode, const
     // file name or user name is ever part of the script text).
     static const QString script = QStringLiteral(
         "o=\"$1\"; m=\"$2\"; r=\"$3\"; shift 3\n"
+        // pkexec sets a PATH of its own, without the one place where NixOS has these
+        "PATH=\"$PATH:/run/current-system/sw/bin\"\n"
         "set -e\n"
         "if [ -n \"$o\" ]; then chown $r -- \"$o\" \"$@\"; fi\n"
         "if [ -n \"$m\" ]; then chmod $r -- \"$m\" \"$@\"; fi\n");

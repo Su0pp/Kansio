@@ -1,6 +1,7 @@
 #include "actions.h"
 #include "fileops.h"
 #include "helpers.h"
+#include "outside.h"
 
 // Custom actions: above all that no file name can be taken for a command.
 class TestActions : public QObject
@@ -185,6 +186,42 @@ private slots:
         put(file, "[ broken");
         m_actions->save({{"name", "three"}, {"command", "z"}});
         QCOMPARE(contents(file), QByteArray("[ broken"));
+    }
+
+    // What starts from here gets the user's environment, without what the Nix wrapper adds
+    // for Kansio alone: Qt plugins of another version would end up in other apps.
+    void environment()
+    {
+        qputenv("QT_PLUGIN_PATH", "/nix/store/abc-qtsvg/plugins:/run/current-system/sw/plugins:/nix/store/def-x/plugins");
+        qputenv("NIXPKGS_QT6_QML_IMPORT_PATH", "/nix/store/abc-qtdeclarative/qml");
+        const QProcessEnvironment env = Outside::environment();
+        const QByteArray seen = [&] {
+            QProcess p;
+            Outside::prepare(p);
+            p.start("sh", {"-c", "printf '%s|%s' \"$QT_PLUGIN_PATH\" \"${NIXPKGS_QT6_QML_IMPORT_PATH-unset}\""});
+            p.waitForFinished();
+            return p.readAll();
+        }();
+        put(d + "/f", "x");
+        const bool started = Outside::start("sh", {"-c", "printf %s \"$QT_PLUGIN_PATH\" > started"}, d);
+        qunsetenv("QT_PLUGIN_PATH");
+        qunsetenv("NIXPKGS_QT6_QML_IMPORT_PATH");
+        QCOMPARE(env.value("QT_PLUGIN_PATH"), QStringLiteral("/run/current-system/sw/plugins"));
+        QVERIFY(!env.contains("NIXPKGS_QT6_QML_IMPORT_PATH"));
+        QCOMPARE(env.value("PATH"), qEnvironmentVariable("PATH"));
+        QCOMPARE(seen, QByteArray("/run/current-system/sw/plugins|unset"));
+        QVERIFY(started);
+        QTRY_COMPARE(contents(d + "/started"), QByteArray("/run/current-system/sw/plugins"));
+        QVERIFY(!Outside::start("no-such-program-here", {}, d));
+    }
+    // Under Nix the program is .kansio-wrapped, and kansio is what sets things up for it.
+    void ownProgram()
+    {
+        put(d + "/bin/.kansio-wrapped", "x");
+        QCOMPARE(Outside::wrapperOf(d + "/bin/.kansio-wrapped"), d + "/bin/.kansio-wrapped");
+        put(d + "/bin/kansio", "x");
+        QCOMPARE(Outside::wrapperOf(d + "/bin/.kansio-wrapped"), d + "/bin/kansio");
+        QCOMPARE(Outside::wrapperOf(d + "/bin/kansio"), d + "/bin/kansio");
     }
 };
 

@@ -1,4 +1,5 @@
 #include "actions.h"
+#include "outside.h"
 #include "apps.h"
 #include "fileops.h"
 
@@ -437,6 +438,7 @@ void Actions::run(const QVariantMap &action, const QStringList &paths, const QSt
             cmd = t + cmd;
         }
         QProcess p;
+        Outside::prepare(p);
         p.setProgram(cmd.takeFirst());
         p.setArguments(cmd);
         p.setWorkingDirectory(QFileInfo(folder).isDir() ? folder : QDir::homePath());
@@ -481,6 +483,7 @@ void Actions::next(Run *r)
 
     auto *p = new QProcess(this);
     r->proc = p;
+    Outside::prepare(*p);
     p->setProcessChannelMode(QProcess::MergedChannels);
     p->setStandardInputFile(QProcess::nullDevice());
     // A process group of its own, so cancelling reaches everything the command started.

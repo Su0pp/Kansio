@@ -66,6 +66,12 @@ inline bool same(const QString &a, const QString &b)
     return there(a) && there(b) && contents(a) == contents(b);
 }
 
+// A folder with a lot in it that can only be read. NixOS has next to nothing in /usr.
+inline QString bigFolder()
+{
+    return QFileInfo::exists(QStringLiteral("/nix/store")) ? QStringLiteral("/nix/store") : QStringLiteral("/usr");
+}
+
 // Runs a shell command in a folder; its output, or a null array if it failed.
 inline QByteArray sh(const QString &folder, const QString &command)
 {

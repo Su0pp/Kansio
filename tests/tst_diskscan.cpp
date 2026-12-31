@@ -101,15 +101,15 @@ private slots:
     void stoppingAndStartingOver()
     {
         DiskUsage u;
-        u.start("/usr");
+        u.start(bigFolder());
         u.cancel();
         QVERIFY(!u.running());
         put(d + "/x", "x");
-        u.start("/usr");
+        u.start(bigFolder());
         QVERIFY(scan(u, d));
         QCOMPARE(u.path(), d);
         QVERIFY(u.sizeOf(d) >= 0);
-        u.start("/usr"); // and it goes away while scanning
+        u.start(bigFolder()); // and it goes away while scanning
     }
 
     void duplicates()

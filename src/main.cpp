@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QFontDatabase>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -145,6 +146,11 @@ int main(int argc, char *argv[])
     // and running from the build folder before installing.
     app.setWindowIcon(QIcon::fromTheme(QStringLiteral("kansio"),
                                        QIcon(QStringLiteral(":/qt/qml/Kansio/data/icons/png/256x256/kansio.png"))));
+
+    // Fonts to bring along, separated by ":". The Nix package names its icon font here, so
+    // that one doesn't have to be installed.
+    for (const QString &font : qEnvironmentVariable("KANSIO_FONTS").split(QLatin1Char(':'), Qt::SkipEmptyParts))
+        QFontDatabase::addApplicationFont(font);
 
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral("qrc:/qt/qml"));

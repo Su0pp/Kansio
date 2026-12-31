@@ -8,6 +8,7 @@ add_library(kansio-testable STATIC
     ${SRC}/apps.h ${SRC}/apps.cpp
     ${SRC}/actions.h ${SRC}/actions.cpp
     ${SRC}/shortcuts.h ${SRC}/shortcuts.cpp
+    ${SRC}/outside.h ${SRC}/outside.cpp
     ${SRC}/git.h ${SRC}/git.cpp
     ${SRC}/diskscan.h ${SRC}/diskscan.cpp
     ${SRC}/compare.h ${SRC}/compare.cpp

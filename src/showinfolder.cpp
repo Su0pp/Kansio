@@ -1,4 +1,5 @@
 #include "showinfolder.h"
+#include "outside.h"
 
 #include <QCoreApplication>
 #include <QDBusConnection>
@@ -81,7 +82,7 @@ void ShowInFolder::open(const QString &mode, const QStringList &uris, const QStr
     };
     connect(p, &QProcess::finished, this, done);
     connect(p, &QProcess::errorOccurred, this, [done](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) done(); });
-    p->start(QCoreApplication::applicationFilePath(), args);
+    p->start(Outside::self(), args);
 }
 
 // ---------------------------------------------------------------- the switch
@@ -105,7 +106,7 @@ bool ShowInFolder::setEnabled(bool on)
         // The installed Kansio if there is one, so a build folder can be deleted later.
         QString exe = QStandardPaths::findExecutable(QStringLiteral("kansio"));
         if (exe.isEmpty())
-            exe = QCoreApplication::applicationFilePath();
+            exe = Outside::self();
         QDir().mkpath(QFileInfo(path).absolutePath());
         QSaveFile f(path);
         if (!f.open(QIODevice::WriteOnly))

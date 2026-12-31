@@ -81,7 +81,8 @@ bool isSystemMount(const QString &mp)
     static const QStringList exact{"/", "/boot", "/boot/efi", "/efi", "/home", "/var", "/usr",
                                    "/nix", "/opt", "/srv", "/tmp", "/root"};
     return exact.contains(mp) || mp.startsWith(QLatin1String("/snap/"))
-        || mp.startsWith(QLatin1String("/var/lib/snapd")) || mp.startsWith(QLatin1String("/boot/"));
+        || mp.startsWith(QLatin1String("/var/lib/snapd")) || mp.startsWith(QLatin1String("/boot/"))
+        || mp.startsWith(QLatin1String("/nix/"));
 }
 
 Objects parseObjects(const QDBusArgument &arg)

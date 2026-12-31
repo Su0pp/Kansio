@@ -155,7 +155,8 @@ GVfs support can be switched off with `-DKANSIO_WITH_GIO=OFF`.
 
 ### Fonts
 
-- **JetBrainsMono Nerd Font** (required, for icons): `ttf-jetbrains-mono-nerd` on Arch
+- **JetBrainsMono Nerd Font** (required, for icons): `ttf-jetbrains-mono-nerd` on Arch, comes with
+  the Nix package
 - **Google Sans** for text (`ttf-google-sans` in the AUR); falls back to your default font if it
   isn't installed
 
@@ -180,7 +181,7 @@ Both are set in `qml/Theme.qml`.
 
 ## Installing
 
-Kansio is built from source:
+Kansio is built from source. On NixOS, go to [NixOS](#nixos) instead.
 
 ```sh
 git clone https://github.com/Su0pp/Kansio.git
@@ -203,10 +204,71 @@ Use the `/usr` prefix shown above: xdg-desktop-portal and D-Bus look for their f
 
 To update later, pull and run `cmake --build build -j && sudo cmake --install build` again.
 
+### NixOS
+
+Add Kansio to your system's flake. The address is that of the archive, since Nix can't read this
+repository's SHA-256 git history, so `github:Su0pp/Kansio` doesn't work:
+
+```nix
+{
+  inputs.kansio.url = "https://github.com/Su0pp/Kansio/archive/refs/heads/main.tar.gz";
+
+  outputs = { nixpkgs, kansio, ... }: {
+    nixosConfigurations.yourhost = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        kansio.nixosModules.default
+        {
+          programs.kansio.enable = true;
+          programs.kansio.filePicker.enable = true; # open and save dialogs of other apps, if you want
+        }
+      ];
+    };
+  };
+}
+```
+
+This installs Kansio with its icon font and the programs from the list above, and turns on UDisks2
+(drives), GVfs (phones and network shares) and polkit. You still need a polkit agent, such as
+`hyprpolkitagent`, for changing files that aren't yours.
+
+The file picker is set up for Hyprland. For other desktops, name them in lowercase as in
+`$XDG_CURRENT_DESKTOP`:
+
+```nix
+programs.kansio.filePicker.desktops = [ "hyprland" "niri" ];
+```
+
+To open folders with Kansio by default:
+
+```nix
+xdg.mime.defaultApplications."inode/directory" = "kansio.desktop";
+```
+
+`nix flake update kansio` brings a newer version. Run it too if Nix says the hash of the archive
+doesn't match, which happens after the repository has changed.
+
+To try it without installing (drives, phones and the file picker need the module):
+
+```sh
+nix run https://github.com/Su0pp/Kansio/archive/refs/heads/main.tar.gz
+```
+
+In a folder you cloned, use `nix build path:.`, and `nix develop path:.` for a shell to build it in
+with CMake as above.
+
+Google Sans, for text, comes from the `google-fonts` package:
+
+```nix
+fonts.packages = [ (pkgs.google-fonts.override { fonts = [ "GoogleSans" ]; }) ];
+```
+
 ## File picker
 
 Kansio can replace the open / save dialogs of other apps (Flatpaks, Firefox, and GTK and Qt apps
 set up to use the portal).
+
+On NixOS, `programs.kansio.filePicker.enable` does steps 1 to 3.
 
 1. Install as above.
 2. Point xdg-desktop-portal at Kansio for file choosing. On Hyprland, in
@@ -363,12 +425,14 @@ The main window's class is `kansio`, file pickers are `kansio-picker`.
 | `src/apps.*` | Desktop entries, default apps, launching |
 | `src/actions.*` | Custom actions |
 | `src/shortcuts.*` | Which key does what |
+| `src/outside.*` | Starting other programs with a clean environment |
 | `src/git.*` | Git status |
 | `src/diskscan.*` | Disk usage and duplicate finder |
 | `src/compare.*` | Comparing two folders |
 | `src/portal.*` | xdg-desktop-portal FileChooser backend |
 | `src/colorscheme.*` | Wallpaper colours |
 | `src/fshelper.*` | Places, bookmarks, paths, settings |
+| `flake.nix`, `nix/` | Nix package and NixOS module |
 | `qml/` | The interface; `Theme.qml` holds colours, shapes, fonts and motion |
 | `tests/` | Automatic tests |
 | `shaders/` | Colour correction for video, with the compiled version next to it |
