@@ -66,7 +66,8 @@ private slots:
         QTest::newRow("joined up") << "x{ext}y" << "xtar.gzy";
         QTest::newRow("apostrophe before") << "\"it's {ext}\"" << "it's tar.gz";
         QTest::newRow("escaped quotes") << "\\\"{ext}\\\"" << "\"tar.gz\"";
-        QTest::newRow("shell variable") << "${name}x{ext}" << "xtar.gz";
+        // ${name} is the shell's, not ours. A Nix build has a variable of that name already.
+        QTest::newRow("shell variable") << "${name}x{ext}" << "minextar.gz";
         QTest::newRow("other braces") << "'{\"a\":1}'{ext}" << "{\"a\":1}tar.gz";
     }
     void placeholders()
@@ -74,7 +75,9 @@ private slots:
         QFETCH(QString, words);
         QFETCH(QString, expected);
         expected.replace("FILE", nasty).replace("NAME", QFileInfo(nasty).fileName());
+        qputenv("name", "mine");
         QVERIFY(run("printf %s " + words + " > {folder}/out", {nasty}));
+        qunsetenv("name");
         QVERIFY2(!m_error, qPrintable(m_messages.join('|')));
         QCOMPARE(QString::fromUtf8(contents(d + "/out")), expected);
         QVERIFY(!there(d + "/PWN") && !there(d + "/PWN2"));
