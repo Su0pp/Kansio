@@ -7,6 +7,8 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFontMetricsF>
+#include <QHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -19,6 +21,8 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QTextBlock>
+#include <QAbstractTextDocumentLayout>
+#include <QTextLayout>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextDocumentFragment>
@@ -26,7 +30,9 @@
 #include <QTextTable>
 
 #include <algorithm>
+#include <cmath>
 #include <dirent.h>
+#include <numeric>
 #include <unistd.h>
 
 FsHelper::FsHelper(QObject *parent)
@@ -702,6 +708,10 @@ QString htmlToMarkdown(const QString &markdown)
     static const QRegularExpression br(QStringLiteral("<br\\s*/?>"), QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression anyTag(QStringLiteral("</?[a-zA-Z][a-zA-Z0-9-]*(\\s[^<>]*)?/?>"));
 
+    // Qt leaves out a picture without alt text, so it gets one (which isn't shown).
+    const QString noAlt = QStringLiteral("image");
+    auto named = [&](QString t) { return t.replace(QLatin1String("![]("), QLatin1String("![") + noAlt + QLatin1String("](")); };
+
     auto convertText = [&](QString t) {
         // <img> → ![alt](src "kansio:width=N")
         for (int guard = 0; guard < 200; ++guard) {
@@ -719,6 +729,8 @@ QString htmlToMarkdown(const QString &markdown)
                 else if (k == QLatin1String("width")) width = v;
             }
             alt.remove(QLatin1Char('[')).remove(QLatin1Char(']'));
+            if (alt.isEmpty())
+                alt = noAlt;
             QString md;
             if (!src.isEmpty()) {
                 md = QStringLiteral("![%1](<%2>").arg(alt, src);
@@ -739,7 +751,18 @@ QString htmlToMarkdown(const QString &markdown)
         t.replace(code, QStringLiteral("`\\2`"));
         t.replace(br, QStringLiteral("\\\n")); // a backslash at the end of a line: a line break
         t.remove(anyTag);
-        return t;
+        return named(t);
+    };
+    // Outside `code spans` only
+    auto outsideCode = [](const QString &line, auto &&change) {
+        QString result;
+        const QStringList parts = line.split(QLatin1Char('`'));
+        for (int i = 0; i < parts.size(); ++i) {
+            if (i)
+                result += QLatin1Char('`');
+            result += (i % 2 == 0 && (parts.size() % 2 == 1 || i < parts.size() - 1)) ? change(parts.at(i)) : parts.at(i);
+        }
+        return result;
     };
 
     // align="center" (the usual README header) is kept: lines inside such an element get
@@ -768,7 +791,8 @@ QString htmlToMarkdown(const QString &markdown)
             continue;
         }
         if (!line.contains(QLatin1Char('<'))) {
-            out << (!centerTag.isEmpty() && !t.isEmpty() ? mark + line.trimmed() : line);
+            const QString l = line.contains(QLatin1String("![](")) ? outsideCode(line, named) : line;
+            out << (!centerTag.isEmpty() && !t.isEmpty() ? mark + l.trimmed() : l);
             continue;
         }
         if (centerTag.isEmpty()) {
@@ -785,18 +809,75 @@ QString htmlToMarkdown(const QString &markdown)
                        + convertText(h.captured(2)).trimmed();
             continue;
         }
-        // Outside `code spans` only
-        QString result;
-        const QStringList parts = line.split(QLatin1Char('`'));
-        for (int i = 0; i < parts.size(); ++i) {
-            if (i)
-                result += QLatin1Char('`');
-            result += (i % 2 == 0 && (parts.size() % 2 == 1 || i < parts.size() - 1)) ? convertText(parts.at(i)) : parts.at(i);
-        }
+        const QString result = outsideCode(line, convertText);
         // A line that held only tags is now blank: keeps paragraphs apart, as the tags did.
         out << (result.trimmed().isEmpty() ? QString() : centered ? mark + result.trimmed() : result);
     }
     return out.join(QLatin1Char('\n'));
+}
+
+// The room a centred row of pictures needs on top of the pictures (see markdownHtml).
+// What stands in the text for a picture; the picture's path comes after it.
+const QLatin1String blankPicture("qrc:/qt/qml/Kansio/data/blank.png#");
+
+constexpr int rowPadding = 4, rowSpacing = 4;
+double rowWidth(double pictures, int count)
+{
+    return pictures + count * 2 * rowPadding + (count + 1) * rowSpacing;
+}
+constexpr int cellPadding = 6, cellBorder = 1;
+constexpr int tableFrame = 4; // what Qt adds around a table, whatever the number of columns
+
+void setPictureWidth(QTextImageFormat &img, double w)
+{
+    if (img.width() > 0)
+        img.setHeight(w * img.height() / img.width());
+    img.setWidth(w);
+}
+
+// How wide each column of a table with pictures may be for all of them to fit side by side.
+// Columns that need less than an equal share keep what they need, and the others share the rest.
+QList<double> columnWidths(QTextTable *table, double width)
+{
+    const int columns = table->columns();
+    QFont font = QGuiApplication::font();
+    font.setPixelSize(14);
+    const QFontMetricsF metrics(font);
+    QList<double> wanted(columns, 0);
+    bool pictures = false;
+    for (int row = 0; row < table->rows(); ++row) {
+        for (int col = 0; col < columns; ++col) {
+            const QTextTableCell cell = table->cellAt(row, col);
+            for (auto f = cell.begin(); !f.atEnd(); ++f) {
+                const QTextBlock b = f.currentBlock();
+                const bool centred = b.blockFormat().alignment() & Qt::AlignHCenter;
+                double words = 0;
+                for (auto it = b.begin(); !it.atEnd(); ++it) {
+                    const QTextCharFormat cf = it.fragment().charFormat();
+                    if (cf.isImageFormat()) {
+                        const double w = cf.toImageFormat().width();
+                        wanted[col] = std::max(wanted.at(col), centred ? rowWidth(w, 1) : w);
+                        pictures = true;
+                    } else {
+                        words += metrics.horizontalAdvance(it.fragment().text()) * 1.1; // some may be bold
+                    }
+                }
+                wanted[col] = std::max(wanted.at(col), words);
+            }
+        }
+    }
+    if (!pictures)
+        return {};
+    double left = std::max(1.0, width - columns * 2 * cellPadding - (columns + 1) * cellBorder - tableFrame);
+    QList<int> order(columns);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return wanted.at(a) < wanted.at(b); });
+    for (int i = 0; i < columns; ++i) {
+        double &w = wanted[order.at(i)];
+        w = std::min(w, std::floor(left / (columns - i)));
+        left -= w;
+    }
+    return wanted;
 }
 
 } // namespace
@@ -833,7 +914,7 @@ QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath,
                 const QString local = url.isLocalFile() ? url.toLocalFile()
                                                         : dir.absoluteFilePath(QUrl::fromPercentEncoding(name.toUtf8()));
                 if (QFileInfo::exists(local)) {
-                    img.setName(QUrl::fromLocalFile(local).toString());
+                    img.setName(blankPicture + QString::fromLatin1(QUrl::toPercentEncoding(local)));
                     // Keep big screenshots inside the preview's width.
                     QSize natural = QImageReader(local).size();
                     // A width the README asked for (<img width="112">), else the image's own.
@@ -867,6 +948,36 @@ QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath,
         c.setPosition(it->first);
         c.setPosition(it->first + it->second, QTextCursor::KeepAnchor);
         c.removeSelectedText();
+    }
+    // Pictures in a table share its width, and so does a centred one with what is around it.
+    QHash<QTextTable *, QList<double>> columns;
+    auto roomFor = [&](const QTextBlock &b) -> double {
+        QTextTable *t = QTextCursor(b).currentTable();
+        if (!t)
+            return maxImageWidth;
+        if (!columns.contains(t))
+            columns.insert(t, columnWidths(t, maxImageWidth));
+        return columns.value(t).value(t->cellAt(b.position()).column(), maxImageWidth);
+    };
+    for (QTextBlock b = doc.begin(); maxImageWidth > 0 && b.isValid(); b = b.next()) {
+        QList<std::pair<int, QTextImageFormat>> pictures;
+        for (auto it = b.begin(); !it.atEnd(); ++it)
+            for (int i = 0; it.fragment().charFormat().isImageFormat() && i < it.fragment().length(); ++i)
+                pictures.append({ it.fragment().position() + i, it.fragment().charFormat().toImageFormat() });
+        if (pictures.isEmpty())
+            continue;
+        double room = roomFor(b);
+        if (b.blockFormat().alignment() & Qt::AlignHCenter)
+            room -= rowWidth(0, 1);
+        for (auto &[position, img] : pictures) {
+            if (img.width() <= room)
+                continue;
+            setPictureWidth(img, std::max(1.0, room));
+            QTextCursor c(&doc);
+            c.setPosition(position);
+            c.setPosition(position + 1, QTextCursor::KeepAnchor);
+            c.setCharFormat(img);
+        }
     }
     // Lines that held nothing but those (a row of badges) go too.
     if (!remote.isEmpty()) {
@@ -957,7 +1068,7 @@ QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath,
 
     // Centred rows of pictures (the screenshots at the top of a README): Qt Quick draws
     // images at the left edge of a centred line, so each row goes into a borderless table,
-    // which it does centre.
+    // which it does centre. What doesn't fit in the row goes into the next one.
     constexpr int imageRowProperty = QTextFormat::UserProperty + 1;
     for (QTextBlock b = doc.begin(); b.isValid();) {
         const QTextBlock next = b.next();
@@ -977,6 +1088,7 @@ QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath,
             }
         }
         if (onlyImages && !images.isEmpty()) {
+            const double room = roomFor(b);
             QTextCursor c(b);
             c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
             c.removeSelectedText();
@@ -984,14 +1096,22 @@ QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath,
             tf.setAlignment(Qt::AlignHCenter);
             tf.setBorder(0);
             tf.setBorderStyle(QTextFrameFormat::BorderStyle_None);
-            tf.setCellPadding(4);
-            tf.setCellSpacing(4);
+            tf.setCellPadding(rowPadding);
+            tf.setCellSpacing(rowSpacing);
             tf.setTopMargin(4);
             tf.setBottomMargin(8);
             tf.setProperty(imageRowProperty, true);
-            QTextTable *t = c.insertTable(1, int(images.size()), tf);
-            for (int i = 0; i < images.size(); ++i)
-                t->cellAt(0, i).firstCursorPosition().insertImage(images.at(i));
+            while (!images.isEmpty()) {
+                int count = 1;
+                double wide = images.first().width();
+                while (count < images.size() && (room <= 0 || rowWidth(wide + images.at(count).width(), count + 1) <= room))
+                    wide += images.at(count++).width();
+                QTextTable *t = c.insertTable(1, count, tf);
+                for (int i = 0; i < count; ++i)
+                    t->cellAt(0, i).firstCursorPosition().insertImage(images.takeFirst());
+                c = t->lastCursorPosition();
+                c.movePosition(QTextCursor::NextBlock); // the line after the table
+            }
         }
         b = next;
     }
@@ -1029,7 +1149,11 @@ QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath,
         } else {
             bf.setBottomMargin(10);
         }
-        bf.setLineHeight(code ? 100 : 125, QTextBlockFormat::ProportionalHeight);
+        // Room between lines of text, but not a gap as tall as a part of a picture.
+        bool picture = false;
+        for (auto it = b.begin(); !it.atEnd(); ++it)
+            picture = picture || (it.fragment().charFormat().isImageFormat() && it.fragment().charFormat().toImageFormat().height() > 24);
+        bf.setLineHeight(code || picture ? 100 : 125, QTextBlockFormat::ProportionalHeight);
         c.setBlockFormat(bf);
 
         const bool quote = bf.intProperty(QTextFormat::BlockQuoteLevel) > 0;
@@ -1060,10 +1184,10 @@ QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath,
             QTextTableFormat tf = t->format();
             if (tf.boolProperty(imageRowProperty))
                 continue;
-            tf.setCellPadding(6);
+            tf.setCellPadding(cellPadding);
             tf.setCellSpacing(0);
             tf.setBorderCollapse(true);
-            tf.setBorder(1);
+            tf.setBorder(cellBorder);
             tf.setBorderBrush(muted);
             tf.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
             tf.setBottomMargin(10);
@@ -1071,6 +1195,43 @@ QString FsHelper::markdownHtml(const QString &markdown, const QString &filePath,
         }
     }
     return doc.toHtml();
+}
+
+void FsHelper::drawWhole(QQuickItem *item) const
+{
+    if (item)
+        item->setFlag(QQuickItem::ItemObservesViewport, false);
+}
+
+QVariantList FsHelper::textPictures(QQuickTextDocument *document) const
+{
+    QVariantList out;
+    QTextDocument *doc = document ? document->textDocument() : nullptr;
+    if (!doc)
+        return out;
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment f = it.fragment();
+            const QTextImageFormat img = f.charFormat().toImageFormat();
+            if (!f.charFormat().isImageFormat() || !img.name().startsWith(blankPicture))
+                continue;
+            const QPointF origin = doc->documentLayout()->blockBoundingRect(b).topLeft();
+            const QString path = QUrl::fromPercentEncoding(img.name().mid(blankPicture.size()).toLatin1());
+            for (int i = 0; i < f.length(); ++i) {
+                const int at = f.position() + i - b.position();
+                const QTextLine line = b.layout()->lineForTextPosition(at);
+                if (!line.isValid())
+                    continue;
+                // A picture stands on the line's baseline.
+                out << QVariantMap{{QStringLiteral("x"), origin.x() + line.cursorToX(at)},
+                                   {QStringLiteral("y"), origin.y() + line.y() + line.ascent() - img.height()},
+                                   {QStringLiteral("width"), img.width()},
+                                   {QStringLiteral("height"), img.height()},
+                                   {QStringLiteral("source"), QUrl::fromLocalFile(path)}};
+            }
+        }
+    }
+    return out;
 }
 
 QString FsHelper::urlHost(const QString &url) const

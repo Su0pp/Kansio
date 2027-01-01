@@ -30,7 +30,7 @@ if(GIO_FOUND)
     target_compile_definitions(kansio-testable PUBLIC KANSIO_HAVE_GIO)
 endif()
 
-foreach(name fileops filemodel shortcuts actions git diskscan compare)
+foreach(name fileops filemodel shortcuts actions git diskscan compare markdown)
     add_executable(tst_${name} tst_${name}.cpp helpers.h)
     target_link_libraries(tst_${name} PRIVATE kansio-testable)
     add_test(NAME ${name} COMMAND tst_${name})

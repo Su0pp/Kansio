@@ -4,6 +4,8 @@
 #include <QFileInfo>
 #include <QSettings>
 #include <QVariant>
+#include <QQuickItem>
+#include <QQuickTextDocument>
 #include <QtQml/qqmlregistration.h>
 
 // Small filesystem / formatting helpers exposed to QML as the `Fs` singleton.
@@ -26,11 +28,17 @@ public:
     // Folders that a partly typed path could mean: "/usr/sh" -> "/usr/share", …
     // (hidden ones only when the name typed starts with a dot).
     Q_INVOKABLE QStringList completeDir(const QString &partial, int max = 8) const;
-    // Markdown as HTML for a read-only preview: roomier spacing, the given colours, images
+    // Markdown as HTML for a read-only preview: roomier spacing, the given colours, room for images
     // next to the file shown, and nothing fetched from the network.
     Q_INVOKABLE QString markdownHtml(const QString &markdown, const QString &filePath, const QString &textColor,
                                      const QString &linkColor, const QString &codeBackground,
                                      const QString &mutedColor, int maxImageWidth) const;
+    // Qt draws only the part of a long text that is in view, and gets that wrong for tables
+    // with pictures: their cells stay empty after scrolling. This has it draw everything.
+    Q_INVOKABLE void drawWhole(QQuickItem *item) const;
+    // Where the pictures of such a preview go: { x, y, width, height, source } each. The text
+    // itself only keeps their places, so they load in the background and are scaled well.
+    Q_INVOKABLE QVariantList textPictures(QQuickTextDocument *document) const;
     Q_INVOKABLE QVariantList bookmarks() const;
     // Bookmark editing (the GTK bookmarks file, shared with file pickers and other apps).
     Q_INVOKABLE bool isBookmarked(const QString &path) const;

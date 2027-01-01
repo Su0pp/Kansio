@@ -103,7 +103,7 @@ qt_add_qml_module(kansio
     URI Kansio
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
-    RESOURCES data/icons/png/256x256/kansio.png shaders/colorfix.frag.qsb
+    RESOURCES data/icons/png/256x256/kansio.png data/blank.png shaders/colorfix.frag.qsb
     SOURCES
         src/filemodel.h src/filemodel.cpp
         src/fshelper.h src/fshelper.cpp

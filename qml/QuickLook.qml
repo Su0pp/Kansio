@@ -297,6 +297,31 @@ Popup {
                         text: rich ? Fs.markdownHtml(root.info.text || "", root.path, Theme.textColor, Theme.primary,
                                                      Theme.surfaceContainerHigh, Theme.textVariant, Math.max(100, width - 8))
                                    : (root.info.text || "")
+                        // Pictures are laid over the places the text keeps for them.
+                        property var pictures: []
+                        function placePictures() {
+                            if (rich)
+                                Fs.drawWhole(qlText)
+                            const now = rich ? Fs.textPictures(textDocument) : []
+                            if (JSON.stringify(now) !== JSON.stringify(pictures))
+                                pictures = now
+                        }
+                        onTextChanged: Qt.callLater(placePictures)
+                        onWidthChanged: Qt.callLater(placePictures)
+                        onContentSizeChanged: Qt.callLater(placePictures)
+                        Repeater {
+                            model: qlText.pictures
+                            Image {
+                                required property var modelData
+                                x: modelData.x
+                                y: modelData.y
+                                width: modelData.width
+                                height: modelData.height
+                                source: modelData.source
+                                sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
+                                asynchronous: true
+                            }
+                        }
                         font.family: rich ? Theme.font : Theme.iconFont
                         font.pixelSize: rich ? 14 : 13
                         onLinkActivated: link => Qt.openUrlExternally(link)
