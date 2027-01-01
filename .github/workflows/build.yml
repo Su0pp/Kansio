@@ -61,7 +61,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake g++ pkg-config \
-            qt6-base-dev qt6-declarative-dev libarchive-dev libglib2.0-dev 7zip
+            qt6-base-dev qt6-declarative-dev libarchive-dev libglib2.0-dev 7zip \
+            qml6-module-qtquick qml6-module-qtqml qml6-module-qtqml-workerscript
       # actions/checkout can't fetch from SHA-256 repositories (this one is), so check out
       # with plain git, which handles both hash formats.
       - name: Check out

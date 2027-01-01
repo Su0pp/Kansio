@@ -151,6 +151,13 @@
 | GLib / GIO (optional, for phones and network shares) | `glib2` | `libglib2.0-dev` | `glib2-devel` |
 | CMake 3.21+, a C++20 compiler, pkg-config | `cmake base-devel` | `cmake build-essential pkg-config` | `cmake gcc-c++ pkgconf` |
 
+On Debian and Ubuntu, the Qt Quick modules Kansio needs to run are packages of their own:
+
+```sh
+sudo apt install qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtquick-controls \
+    qml6-module-qtquick-templates qml6-module-qtqml qml6-module-qtqml-workerscript
+```
+
 GVfs support can be switched off with `-DKANSIO_WITH_GIO=OFF`.
 
 ### Fonts
